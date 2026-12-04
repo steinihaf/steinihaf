@@ -23,7 +23,7 @@
 //| Attach to an XAUUSD M1 chart.                                    |
 //+------------------------------------------------------------------+
 #property copyright "Stein + Claude"
-#property version   "1.00"
+#property version   "1.01"
 #property description "Trades with the move through SRTrend support/resistance lines and exits after 60 minutes."
 #property description "Research EA: Strategy Tester and demo account only."
 
@@ -45,8 +45,9 @@ input bool   InpUseM15         = true;   // Use M15 lines
 input bool   InpUseH1          = true;   // Use H1 lines
 input bool   InpUseH4          = true;   // Use H4 lines
 input bool   InpUseD1          = true;   // Use D1 lines
-input bool   InpUseW1          = true;   // Use W1 lines
-input bool   InpUseMN1         = true;   // Use MN1 lines
+input bool   InpUseW1          = false;  // Use W1 lines (the Strategy Tester has too little weekly history for them)
+input bool   InpUseMN1         = false;  // Use MN1 lines (same; a live chart has them, the tester does not)
+input int    InpMinBars        = 200;    // A timeframe needs this many bars of history before its lines are used
 input int    InpZZDepth        = 12;     // ZigZag depth (the indicator's y1)
 input int    InpZZDeviation    = 6;      // ZigZag deviation, points (the indicator's y2)
 input int    InpZZBackstep     = 3;      // ZigZag backstep (the indicator's y3)
@@ -353,6 +354,7 @@ struct B60Frame
    datetime        bar_time;    // forming bar the calculation belongs to
    double          bar_high;    // ... and its high / low at that moment
    double          bar_low;
+   int             bar_count;   // bars of this timeframe when the calculation was made (-1 = do it again)
    int             count;
    double          lines[B60_MAXLINES];
   };
@@ -373,6 +375,7 @@ int      g_first_min  = 0, g_last_min = 0, g_close_min = 0;
 string   g_status     = "starting";
 string   g_last_signal = "none yet";
 bool     g_loss_noted = false;
+int      g_open_before = 0, g_sent_now = 0;   // trades open before this tick's signals, and sent during it
 
 //+------------------------------------------------------------------+
 //| Small helpers                                                     |
@@ -443,17 +446,35 @@ double B60_TodayResult()
   {
    double total = 0.0;
    datetime now = TimeCurrent();
-   if(HistorySelect(B60_DayStart(now), now + 60))
+   datetime day = B60_DayStart(now);
+   // A stop-loss close is made by the server and may not carry the EA's magic number, so
+   // trades are recognised by the position they belong to: its OPENING deal always does.
+   // A week of extra history covers a position opened before today (e.g. over a weekend).
+   if(HistorySelect(day - 7 * 86400, now + 60))
      {
-      int deals = HistoryDealsTotal();
-      for(int i = 0; i < deals; i++)
+      long own[];
+      int  n_own = 0;
+      int  deals = HistoryDealsTotal();
+      for(int i = 0; i < deals; i++)                  // oldest first: an entry comes before its exit
         {
          ulong d = HistoryDealGetTicket(i);
          if(d == 0) continue;
          if(HistoryDealGetString(d, DEAL_SYMBOL) != _Symbol) continue;
-         if((ulong)HistoryDealGetInteger(d, DEAL_MAGIC) != InpMagic) continue;
-         total += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP)
-                  + HistoryDealGetDouble(d, DEAL_COMMISSION);
+         long pos_id = HistoryDealGetInteger(d, DEAL_POSITION_ID);
+         if((ulong)HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic && HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN)
+           {
+            ArrayResize(own, n_own + 1, 64);
+            own[n_own] = pos_id;
+            n_own++;
+           }
+         if((datetime)HistoryDealGetInteger(d, DEAL_TIME) < day)
+            continue;                                // only today's money counts
+         bool mine = false;
+         for(int j = n_own - 1; j >= 0 && !mine; j--)
+            mine = (own[j] == pos_id);
+         if(mine)
+            total += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP)
+                     + HistoryDealGetDouble(d, DEAL_COMMISSION);
         }
      }
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -521,32 +542,41 @@ bool B60_UpdateFrame(const int k)
    double h0[1], l0[1];
    if(t0 == 0 || CopyHigh(_Symbol, tf, 0, 1, h0) != 1 || CopyLow(_Symbol, tf, 0, 1, l0) != 1)
       return false;
-   if(g_tf[k].valid && t0 == g_tf[k].bar_time && h0[0] == g_tf[k].bar_high && l0[0] == g_tf[k].bar_low)
+   // Still downloading or building this timeframe: wait, rather than work from part of it.
+   if(!MQLInfoInteger(MQL_TESTER) && !SeriesInfoInteger(_Symbol, tf, SERIES_SYNCHRONIZED))
+      return false;
+   int total = Bars(_Symbol, tf);
+   if(total <= 0)
+      return false;
+   if(g_tf[k].valid && t0 == g_tf[k].bar_time && total == g_tf[k].bar_count
+      && h0[0] == g_tf[k].bar_high && l0[0] == g_tf[k].bar_low)
       return true;                                   // nothing that could move a line has happened
 
-   int want = MathMin(Bars(_Symbol, tf), B60_ZBUF + 40);
-   if(want < InpZZDepth + InpZZBackstep + 2)
+   int want = MathMin(total, B60_ZBUF + 40);
+   if(want < MathMax(InpMinBars, InpZZDepth + InpZZBackstep + 2))
      {
-      // Too few bars of this timeframe exist (typical for MN1 / W1 in the Strategy
-      // Tester). It simply has no lines; it is checked again every minute because
-      // bar_time stays 0, so lines appear once the history is there.
+      // Too little history: lines from a short stretch of bars are not the lines a full
+      // chart shows, so this timeframe has none. It is checked again every minute
+      // (bar_count stays -1), so its lines appear once the history is there.
       if(!g_tf[k].short_noted)
         {
-         PrintFormat("SRBreak60: %s has only %d bars of history - no lines from this timeframe until there are more.",
-                     g_tf[k].tag, want);
+         PrintFormat("SRBreak60: %s has only %d bars of history, %d are needed - NO lines from this timeframe until then%s",
+                     g_tf[k].tag, want, MathMax(InpMinBars, InpZZDepth + InpZZBackstep + 2),
+                     (MQLInfoInteger(MQL_TESTER) ? " (the tester loads history only from the start of the year before the test)." : "."));
          g_tf[k].short_noted = true;
         }
-      g_tf[k].count    = 0;
-      g_tf[k].valid    = true;
-      g_tf[k].bar_time = 0;
+      g_tf[k].count     = 0;
+      g_tf[k].valid     = true;
+      g_tf[k].bar_time  = t0;
+      g_tf[k].bar_count = -1;
       return true;
      }
    double hi[], lo[];
    ArraySetAsSeries(hi, true);
    ArraySetAsSeries(lo, true);
    int got = CopyHigh(_Symbol, tf, 0, want, hi);
-   if(got <= 0 || CopyLow(_Symbol, tf, 0, got, lo) != got)
-      return false;
+   if(got != want || CopyLow(_Symbol, tf, 0, want, lo) != want)
+      return false;                                  // a short read: try again next minute
 
    B60_ZigZag(hi, lo, got, InpZZDepth, InpZZDeviation * _Point, InpZZBackstep, g_zz);
    double found[];
@@ -559,6 +589,7 @@ bool B60_UpdateFrame(const int k)
    g_tf[k].bar_time = t0;
    g_tf[k].bar_high = hi[0];
    g_tf[k].bar_low  = lo[0];
+   g_tf[k].bar_count = total;
    return true;
   }
 
@@ -639,6 +670,8 @@ void B60_UpdateLines()
 //+------------------------------------------------------------------+
 string B60_EntryBlock()
   {
+   if((ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
+      return "this is not a hedging account (the EA needs one position per trade)";
    int minute = B60_MinuteOfDay(TimeCurrent());
    if(minute < g_first_min)
       return "before the first entry time";
@@ -646,7 +679,8 @@ string B60_EntryBlock()
       return "after the last entry time";
    if(InpMaxSpreadPoints > 0 && SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) > InpMaxSpreadPoints)
       return StringFormat("spread %d points is over the %d limit", (int)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD), InpMaxSpreadPoints);
-   if(B60_OwnPositions() >= InpMaxPositions)
+   // the terminal's position list can lag behind an order sent a moment ago on this same tick
+   if(MathMax(B60_OwnPositions(), g_open_before + g_sent_now) >= InpMaxPositions)
       return StringFormat("%d trades already open", InpMaxPositions);
    if(InpDailyLossPercent > 0.0)
      {
@@ -708,8 +742,11 @@ void B60_Open(const int dir, const double a_now, const string what)
    bool ok = (dir > 0) ? trade.Buy(lots, _Symbol, 0.0, sl, 0.0, "B60 " + what)
                        : trade.Sell(lots, _Symbol, 0.0, sl, 0.0, "B60 " + what);
    if(ok)
+     {
+      g_sent_now++;
       PrintFormat("SRBreak60: %s %.2f lots at %s, protective stop %s, closes in %d minutes (%s).", side, lots,
                   DoubleToString(price, _Digits), (sl > 0.0 ? DoubleToString(sl, _Digits) : "none"), InpHoldMinutes, what);
+     }
    else
       PrintFormat("SRBreak60: %s order FAILED, retcode=%u %s.", side, trade.ResultRetcode(), trade.ResultRetcodeDescription());
   }
@@ -738,6 +775,8 @@ void B60_CheckTouches()
    if(!B60_Evaluate(h, l, c, InpSizeBars, InpFreshBars, InpZoneA, g_line, g_line_tf, g_line_count,
                     down, up, sells, buys, top_down, top_up, a_now))
       return;                                        // flat prices: A cannot be measured
+   g_open_before = B60_OwnPositions();
+   g_sent_now    = 0;
    // price came DOWN onto a line -> sell with the move; came UP onto a line -> buy with the move
    for(int i = 0; i < sells; i++)
       B60_Open(-1, a_now, "down through " + g_tf[top_down].tag + " line");
@@ -798,6 +837,11 @@ int OnInit()
       Print("SRBreak60: ZigZag settings are not valid (depth >= 2, 1 <= backstep < depth, deviation >= 0).");
       return INIT_PARAMETERS_INCORRECT;
      }
+   if(InpMinBars < 0)
+     {
+      Print("SRBreak60: InpMinBars cannot be negative.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    if(InpSizeBars < 5 || InpFreshBars < 1 || InpZoneA <= 0.0 || InpHoldMinutes < 1 || InpMaxPositions < 1 || InpStopA < 0.0)
      {
       Print("SRBreak60: touch / trade settings are not valid.");
@@ -827,7 +871,7 @@ int OnInit()
    for(int k = 0; k < B60_TFS; k++)
      {
       g_tf[k].tf = tfs[k]; g_tf[k].tag = tags[k]; g_tf[k].use = use[k]; g_tf[k].clr = clrs[k];
-      g_tf[k].valid = false; g_tf[k].short_noted = false; g_tf[k].bar_time = 0; g_tf[k].bar_high = 0.0; g_tf[k].bar_low = 0.0; g_tf[k].count = 0;
+      g_tf[k].valid = false; g_tf[k].short_noted = false; g_tf[k].bar_time = 0; g_tf[k].bar_high = 0.0; g_tf[k].bar_low = 0.0; g_tf[k].bar_count = 0; g_tf[k].count = 0;
       if(use[k])
          used++;
      }
@@ -852,6 +896,8 @@ int OnInit()
    g_last_m1    = 0;
    if(AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO && !MQLInfoInteger(MQL_TESTER))
       Print("SRBreak60: WARNING - this is not a demo account. This EA is a research tool that has not been shown to be profitable.");
+   if(MQLInfoInteger(MQL_TESTER) && _Period != PERIOD_M1)
+      Print("SRBreak60: the tester chart is not M1. That works with 'Every tick', real ticks and '1 minute OHLC', but NOT with 'Open prices only': one-minute candles are not available there and the EA will never trade.");
    PrintFormat("SRBreak60: started on %s. %d lines per timeframe, hold %d minutes, protective stop %.1f A, trading %s.",
                _Symbol, InpLinesPerTF, InpHoldMinutes, InpStopA, (InpTradingOn ? "ON" : "OFF"));
    return INIT_SUCCEEDED;
@@ -878,12 +924,17 @@ void OnTick()
 
    // 1. The candle that just closed, against the lines saved when it opened.
    //    After a start or a gap in the EA's own running there is no such set: skip.
+   //    The candle must also be the minute just before this one (one missing minute is
+   //    allowed): after a quiet spell or a data gap a touch is old news and is not traded.
    datetime closed = iTime(_Symbol, PERIOD_M1, 1);
-   if(!first_run && g_line_count > 0 && g_lines_for == closed)
+   bool in_step = (closed != 0 && cur - closed <= 120);
+   if(!first_run && in_step && g_line_count > 0 && g_lines_for == closed)
       B60_CheckTouches();
 
    // 2. The lines as they stand now, for the candle that has just opened.
    B60_UpdateLines();
+   if(first_run)
+      g_lines_for = 0;                               // worked out part-way through a candle: never test that candle
    B60_ShowStatus();
   }
 //+------------------------------------------------------------------+

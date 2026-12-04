@@ -11,7 +11,9 @@
 
 1. It draws the same support/resistance lines as your `SRTrend_MT5_v2` indicator: the
    same ZigZag, the newest pivot skipped, then the newest **2** lines of each timeframe
-   (M15, H1, H4, D1, W1, MN1). No trend lines.
+   (M15, H1, H4, D1). No trend lines. Weekly and monthly lines are off by default: the
+   Strategy Tester loads too little weekly and monthly history to reproduce them, and in
+   the test data they were never close enough to price to be touched.
 2. On every closed one-minute candle it looks for a **fresh touch**: price stayed away from
    a line for the previous 10 candles and this candle reached it. Only lines that were
    already on the chart when the candle opened count.
@@ -25,7 +27,8 @@
 | Input | Default | Meaning |
 |---|---|---|
 | `InpLinesPerTF` | 2 | Lines per timeframe, like the indicator's "how many lines" |
-| `InpUseM5` ... `InpUseMN1` | M5 off, the rest on | Which timeframes' lines are used |
+| `InpUseM5` ... `InpUseMN1` | M15, H1, H4, D1 on | Which timeframes' lines are used |
+| `InpMinBars` | 200 | A timeframe's lines are used only once it has this much history |
 | `InpHoldMinutes` | 60 | Minutes until the trade is closed |
 | `InpStopA` | 15 | Protective stop in candle sizes; 0 = none (not advised) |
 | `InpLotMode` / `InpFixedLots` | fixed 0.01 | Lot size; the alternative is risk % over the stop |
@@ -46,8 +49,8 @@
 ## Check the lines first
 
 Put the EA on an XAUUSD **M1** chart with `InpTradingOn = false`. Add your indicator to the
-same chart with every "how many lines" input set to 2 and trend lines off. The EA's dotted
-`B60_` lines should sit exactly on the indicator's lines. If they do not, stop and send a
+same chart with every "how many lines" input set to 2, trend lines off, and the W1 and MN1
+lines switched off. The EA's dotted `B60_` lines should sit exactly on the indicator's lines. If they do not, stop and send a
 screenshot.
 
 ## Strategy Tester
@@ -69,4 +72,9 @@ each half of the period. Send the report (Backtest tab > right-click > Report).
 * The EA's arithmetic (ZigZag, line selection, touch test, grouping) is compiled and run by
   `tools/ea_core_test/run.py`: identical to the Python study on 400 random cases and on
   100,000 real one-minute candles.
-* Its use of MetaTrader (reading bars, orders, exits) could only be reviewed by reading.
+* Its use of MetaTrader (reading bars, orders, exits) could only be reviewed by reading:
+  two independent reviewers found no compile error or wrong terminal call, and the
+  robustness gaps they found (old candles after a gap, partly loaded history, stop-loss
+  closes missing from the daily loss count, netting accounts) are fixed.
+* It needs a **hedging** account (one position per trade); on a netting account it logs
+  the reason and opens nothing.
