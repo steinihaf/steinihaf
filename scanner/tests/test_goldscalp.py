@@ -96,6 +96,96 @@ def test_replay_never_sees_the_future():
     assert full.sr[:k] == part.sr and full.dn[:k] == part.dn and full.up[:k] == part.up
 
 
+def perturbed(m1, n, seed=99):
+    """The same bars up to index n-1, different ones from n on."""
+    rng = np.random.default_rng(seed)
+    k = len(m1) - n
+    c = m1.c.copy(); o = m1.o.copy(); h = m1.h.copy(); l = m1.l.copy()
+    c[n:] = m1.c[n - 1] + np.cumsum(rng.normal(0, 2.5, k))
+    o[n:] = np.concatenate(([m1.c[n - 1]], c[n:-1]))
+    h[n:] = np.maximum(o[n:], c[n:]) + rng.exponential(1.0, k)
+    l[n:] = np.minimum(o[n:], c[n:]) - rng.exponential(1.0, k)
+    return B.M1(m1.time, m1.utc, o, np.round(h, 2), np.round(l, 2), c)
+
+
+@pytest.mark.parametrize("n", [2611, 3977, 5003])        # cuts inside M15, H1 and H4 bars
+def test_changing_the_future_changes_nothing_before_it(n):
+    """Lines, touches and their classification up to bar n-1 must not depend on bars >= n."""
+    m1 = synth_m1(days=6, seed=11)
+    other = perturbed(m1, n)
+    tfs = ["M5", "M15", "H1", "H4"]
+    a = {tf: L.replay_tf(m1, tf, do_sr=tf != "M5") for tf in tfs}
+    b = {tf: L.replay_tf(other, tf, do_sr=tf != "M5") for tf in tfs}
+    for tf in tfs:
+        k = sum(v <= n for v in a[tf].valid_from)
+        assert a[tf].valid_from[:k] == b[tf].valid_from[:k]
+        assert a[tf].sr[:k] == b[tf].sr[:k] and a[tf].dn[:k] == b[tf].dn[:k] and a[tf].up[:k] == b[tf].up[:k]
+    da, db = E.Detector(m1), E.Detector(other)
+    ea, eb = da.run(a), db.run(b)
+    cols = ["t", "side", "price", "zone", "tf", "kind", "rank", "level_time", "n_lines"]
+    pa, pb = ea[ea.t < n][cols].reset_index(drop=True), eb[eb.t < n][cols].reset_index(drop=True)
+    assert len(pa) > 20
+    pd.testing.assert_frame_equal(pa, pb)
+    # the bounce / break decision is made at the touch bar's close: it must agree too
+    sa, sb = E.simulate(ea, da), E.simulate(eb, db)
+    early = n - C.MAX_HOLD_MINUTES - 10                      # trades that were over before the change
+    ra, rb = sa[sa.t < early].reset_index(drop=True), sb[sb.t < early].reset_index(drop=True)
+    pd.testing.assert_frame_equal(ra[["t", "setup", "dir", "risk", "r", "exit", "held"]],
+                                  rb[["t", "setup", "dir", "risk", "r", "exit", "held"]])
+
+
+def test_forming_bar_must_use_its_running_extremes(monkeypatch):
+    """A replay that gave the forming bar its FINAL high and low would be caught."""
+    m1 = synth_m1(days=4, seed=13)
+    honest = L.replay_tf(m1, "H1")
+    real_running = B.running_extremes
+
+    def cheating(bar_id, high, low):                          # every row sees the finished bar
+        hi = pd.Series(high).groupby(bar_id).transform("max").to_numpy()
+        lo = pd.Series(low).groupby(bar_id).transform("min").to_numpy()
+        return hi, lo
+    monkeypatch.setattr(B, "running_extremes", cheating)
+    cheat = L.replay_tf(m1, "H1")
+    monkeypatch.setattr(B, "running_extremes", real_running)
+    assert (honest.valid_from, honest.sr) != (cheat.valid_from, cheat.sr)
+
+
+def test_first_sample_day_is_not_taken_from_the_daily_file(tmp_path):
+    days = pd.bdate_range("2025-01-01", "2025-03-10")
+    daily = pd.DataFrame({"time": days, "open": 3000.0, "high": 3010.0, "low": 2990.0, "close": 3000.0})
+    daily.loc[daily.time == "2025-03-10", ["high", "low"]] = [9999.0, 1.0]     # the sample's own first day
+    f = tmp_path / "d1.csv"
+    daily.to_csv(f, index=False)
+    first_bar = pd.Timestamp("2025-03-10 05:32").value
+    hist = B.load_daily_history(f, first_bar)
+    assert pd.Timestamp(hist["time"].iloc[-1]) == pd.Timestamp("2025-03-07")
+    assert hist["high"].max() == 3010.0
+
+
+def test_clustered_mean_and_t_describe_the_same_number():
+    from goldscalp import study as S
+    df = pd.DataFrame({"date": ["a"] * 9 + ["b"], "x": [1.0] * 9 + [-9.0]})
+    n, mean, t = S.clustered(df, "x")
+    assert n == 10 and mean == 0.0 and t == 0.0              # pooled mean 0: its t is 0, not +/-something
+    df = pd.DataFrame({"date": list("aabbccdd"), "x": [1, 1, 2, 2, 1, 1, 2, 2.0]})
+    n, mean, t = S.clustered(df, "x")
+    assert mean == 1.5 and t == pytest.approx(1.5 / (np.sqrt(4 / 3 * 4 * 1.0) / 8))
+
+
+def test_quality_flags_a_momentum_feed():
+    from goldscalp import quality as Q
+    clean = synth_m1(days=25, seed=21)
+    assert Q.monthly(clean)["autocorr"].abs().max() < 0.05
+    rng = np.random.default_rng(3)
+    step = rng.normal(0, 0.8, len(clean))
+    smooth = np.convolve(step, [0.6, 0.4], mode="same")       # each move bleeds into the next
+    c = 3000 + np.cumsum(smooth)
+    o = np.concatenate(([c[0]], c[:-1]))
+    bad = B.M1(clean.time, clean.utc, o, np.maximum(o, c), np.minimum(o, c), c)
+    table = Q.monthly(bad)
+    assert table["autocorr"].min() > 0.2 and "do not look like a clean series" in Q.verdict(table)
+
+
 def test_daily_history_feeds_the_higher_timeframes():
     m1 = synth_m1(days=6, seed=7, start="2025-03-10")
     days = pd.bdate_range(end="2025-03-07", periods=400)

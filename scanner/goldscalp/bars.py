@@ -96,7 +96,10 @@ def load_daily_history(path: str | Path, before_ns: int) -> pd.DataFrame:
     df = pd.read_csv(path, parse_dates=["time"]).dropna().sort_values("time")
     df = df[df["time"].dt.weekday < 5]
     t = df["time"].values.astype("datetime64[ns]").astype(np.int64)
-    keep = t < before_ns
+    day_ns = 86_400_000_000_000
+    # strictly before the first sample DAY: that day's own daily row already holds its
+    # whole high and low, which the one-minute bars have not reached yet
+    keep = t < (before_ns // day_ns) * day_ns
     return pd.DataFrame({"time": t[keep], "high": df["high"].to_numpy()[keep], "low": df["low"].to_numpy()[keep]})
 
 

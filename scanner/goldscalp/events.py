@@ -4,10 +4,13 @@ Two trade simulators:
 
 * "close" - enter at the close of the touch bar, then watch one-minute CLOSES only: the
   trade ends at the first close beyond the stop or the target, at that close. This is the
-  one to use on vendor data. Twelve Data's one-minute gold bars have stale opens (each open
-  sits back inside the previous bar, and so drags the bar's high or low with it), which
-  makes "enter at the next open" look like a winning momentum trade on any line at all.
-  Their closes behave like a clean one-minute price series.
+  one to use on vendor data. Twelve Data's one-minute gold bars have stale opens in places
+  (each open sits back inside the previous bar, and so drags the bar's high or low with
+  it), which makes "enter at the next open" look like a winning momentum trade on any line
+  at all. Using closes only removes that, but NOT every vendor artefact: the file is
+  several differently built datasets joined end to end (see quality.py). Its closes behave
+  like a clean random walk only from 2024-01 to 2025-03; later months have negative or
+  positive one-minute autocorrelation, which by itself makes trades look bad or good.
 * "ohlc"  - enter at the next bar's open, stop and target checked against each bar's high
   and low, stop first when both are inside one bar. For broker bars, whose opens are real.
 """

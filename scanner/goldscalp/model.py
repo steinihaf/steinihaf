@@ -104,7 +104,7 @@ def features(ev: pd.DataFrame, m1: B.M1, atr: np.ndarray, snaps) -> pd.DataFrame
 
 def dataset(which_lines: str = "real", seed: int = 1, variant: str = "all"):
     data = S.load(variant)
-    snaps = S.load_snaps()
+    snaps = S.load_snaps(expect=data)
     m1 = B.load_m1(data["m1_path"])
     atr = E.atr_m1(m1)
     ev = data["real"] if which_lines == "real" else data["placebo"][data["placebo"]["seed"] == seed]

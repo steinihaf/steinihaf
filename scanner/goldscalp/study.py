@@ -2,7 +2,12 @@
 
     python -m goldscalp.study build [variant]     replay the indicator, find touches, simulate (cached)
     python -m goldscalp.study train [variant]     real lines vs placebo lines on the development period
+    python -m goldscalp.study clean [variant]     the same, only where the vendor's closes are clean
     python -m goldscalp.study holdout [variant]   the same tables on the untouched period (run once)
+
+On the Twelve Data file the holdout was deliberately NOT run: quality.py shows that period
+was built differently by the vendor (one-minute autocorrelation of +0.2), so it would
+measure the vendor's bars, not the rule.
 
 Variants (which of the indicator's lines are used):
     all   every line with the indicator's default inputs (8 S/R lines per timeframe + trend lines)
@@ -63,7 +68,8 @@ def build(m1_path, d1_path, variant="all", mode="close", log=print):
     log(f"[{variant}] placebo: {sum(len(p) for p in placebo) / len(placebo):.0f} touches per set")
     with open(CACHE / f"stage1_{variant}.pkl", "wb") as f:
         pickle.dump({"real": real, "placebo": pd.concat(placebo, ignore_index=True), "mode": mode,
-                     "variant": variant, "m1_path": str(m1_path), "d1_path": str(d1_path)}, f)
+                     "variant": variant, "m1_path": str(m1_path), "d1_path": str(d1_path),
+                     "bars": len(m1)}, f)
     return real
 
 
@@ -72,15 +78,23 @@ def load(variant="all"):
         return pickle.load(f)
 
 
-def load_snaps():
+def load_snaps(expect: dict | None = None):
+    """The cached line snapshots. `expect` (a stage-1 cache) guards against mixing the
+    lines of one price file with the touches of another."""
     with open(CACHE / "snaps.pkl", "rb") as f:
-        return pickle.load(f)["snaps"]
+        saved = pickle.load(f)
+    if expect is not None and (saved.get("m1_path") != expect.get("m1_path") or saved.get("bars") != expect.get("bars")):
+        raise RuntimeError("snaps.pkl was built from a different one-minute file than this variant's cache: "
+                           "run `python -m goldscalp.study build <variant>` again")
+    return saved["snaps"]
 
 
 def period(df: pd.DataFrame, which: str) -> pd.DataFrame:
     t = df["time"]
     if which == "train":
         return df[(t >= C.WARMUP_END) & (t < C.TRAIN_END)]
+    if which == "clean":                 # the only stretch of the vendor file with clean closes
+        return df[(t >= C.WARMUP_END) & (t < C.VENDOR_CLEAN_END)]
     if which == "holdout":
         return df[(t >= C.TRAIN_END) & (t < C.HOLDOUT_END)]
     if which == "seen":
@@ -89,17 +103,30 @@ def period(df: pd.DataFrame, which: str) -> pd.DataFrame:
 
 
 def clustered(df: pd.DataFrame, col: str) -> tuple[int, float, float]:
-    """(n, mean, t) with each calendar day as one observation."""
+    """(n, mean over all trades, t of that mean) with calendar days as clusters.
+
+    Trades on the same day are not independent, so the standard error is the
+    cluster-robust one for a pooled mean: sqrt(D/(D-1) * sum_d (S_d - m*n_d)^2) / N.
+    """
     x = df.dropna(subset=[col])
     if len(x) < 2:
         return len(x), float("nan"), float("nan")
-    daily = x.groupby("date")[col].mean()
-    se = daily.std(ddof=1) / np.sqrt(len(daily)) if len(daily) > 1 else float("nan")
-    return len(x), float(x[col].mean()), float(daily.mean() / se) if se and se > 0 else float("nan")
+    m = float(x[col].mean())
+    g = x.groupby("date")[col]
+    resid = g.sum() - m * g.size()
+    days = len(resid)
+    if days < 2:
+        return len(x), m, float("nan")
+    se = np.sqrt(days / (days - 1) * float((resid ** 2).sum())) / len(x)
+    return len(x), m, m / se if se > 0 else float("nan")
 
 
 def paired(real: pd.DataFrame, placebo: pd.DataFrame, col: str) -> tuple[float, float]:
-    """Real minus placebo, day by day: (mean difference of daily means, t)."""
+    """Real minus placebo, day by day: (mean of the daily differences of daily means, t).
+
+    Every day counts once here, so this figure is NOT the difference of the two pooled
+    means printed beside it; it answers "on a typical day, how much better were the real
+    lines"."""
     a = real.dropna(subset=[col]).groupby("date")[col].mean()
     b = placebo.dropna(subset=[col]).groupby("date")[col].mean()
     d = (a - b).dropna()
@@ -205,7 +232,7 @@ def main(argv=None) -> int:
         d1 = argv[3] if len(argv) > 3 else ROOT / ".cache" / "xau_d1.csv.gz"
         mode = argv[4] if len(argv) > 4 else "close"
         build(m1, d1, variant, mode)
-    elif cmd in ("train", "holdout", "seen"):
+    elif cmd in ("train", "clean", "holdout", "seen"):
         report(cmd, variant)
     else:
         print(__doc__)
