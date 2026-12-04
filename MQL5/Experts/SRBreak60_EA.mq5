@@ -349,6 +349,7 @@ struct B60Frame
    bool            use;
    color           clr;
    bool            valid;       // lines[] holds a completed calculation
+   bool            short_noted; // the "too little history" note has been printed
    datetime        bar_time;    // forming bar the calculation belongs to
    double          bar_high;    // ... and its high / low at that moment
    double          bar_low;
@@ -525,7 +526,21 @@ bool B60_UpdateFrame(const int k)
 
    int want = MathMin(Bars(_Symbol, tf), B60_ZBUF + 40);
    if(want < InpZZDepth + InpZZBackstep + 2)
-      return false;
+     {
+      // Too few bars of this timeframe exist (typical for MN1 / W1 in the Strategy
+      // Tester). It simply has no lines; it is checked again every minute because
+      // bar_time stays 0, so lines appear once the history is there.
+      if(!g_tf[k].short_noted)
+        {
+         PrintFormat("SRBreak60: %s has only %d bars of history - no lines from this timeframe until there are more.",
+                     g_tf[k].tag, want);
+         g_tf[k].short_noted = true;
+        }
+      g_tf[k].count    = 0;
+      g_tf[k].valid    = true;
+      g_tf[k].bar_time = 0;
+      return true;
+     }
    double hi[], lo[];
    ArraySetAsSeries(hi, true);
    ArraySetAsSeries(lo, true);
@@ -610,7 +625,11 @@ void B60_UpdateLines()
       g_status = "watching " + IntegerToString(g_line_count) + " lines";
      }
    else
+     {
+      if(g_status != "waiting for price history of every timeframe")
+         Print("SRBreak60: waiting for the price history of every timeframe to load - no signals until then.");
       g_status = "waiting for price history of every timeframe";
+     }
    g_lines_for = iTime(_Symbol, PERIOD_M1, 0);
    B60_DrawLines();
   }
@@ -674,7 +693,9 @@ void B60_Open(const int dir, const double a_now, const string what)
      {
       // never closer than the broker allows, and never inside the spread
       long   stop_pts = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
-      double floor_dist = (ask - bid) + (double)MathMax(stop_pts, 0) * _Point + _Point;
+      if(stop_pts < 0)
+         stop_pts = 0;
+      double floor_dist = (ask - bid) + (double)stop_pts * _Point + _Point;
       if(stop_dist < floor_dist)
          stop_dist = floor_dist;
       sl = NormalizeDouble(price - dir * stop_dist, _Digits);
@@ -806,7 +827,7 @@ int OnInit()
    for(int k = 0; k < B60_TFS; k++)
      {
       g_tf[k].tf = tfs[k]; g_tf[k].tag = tags[k]; g_tf[k].use = use[k]; g_tf[k].clr = clrs[k];
-      g_tf[k].valid = false; g_tf[k].bar_time = 0; g_tf[k].bar_high = 0.0; g_tf[k].bar_low = 0.0; g_tf[k].count = 0;
+      g_tf[k].valid = false; g_tf[k].short_noted = false; g_tf[k].bar_time = 0; g_tf[k].bar_high = 0.0; g_tf[k].bar_low = 0.0; g_tf[k].count = 0;
       if(use[k])
          used++;
      }
