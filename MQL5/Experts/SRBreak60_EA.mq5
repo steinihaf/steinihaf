@@ -23,7 +23,7 @@
 //| Attach to an XAUUSD M1 chart.                                    |
 //+------------------------------------------------------------------+
 #property copyright "Stein + Claude"
-#property version   "1.01"
+#property version   "1.02"
 #property description "Trades with the move through SRTrend support/resistance lines and exits after 60 minutes."
 #property description "Research EA: Strategy Tester and demo account only."
 
@@ -447,29 +447,34 @@ double B60_TodayResult()
    double total = 0.0;
    datetime now = TimeCurrent();
    datetime day = B60_DayStart(now);
-   // A stop-loss close is made by the server and may not carry the EA's magic number, so
-   // trades are recognised by the position they belong to: its OPENING deal always does.
-   // A week of extra history covers a position opened before today (e.g. over a weekend).
+   // A deal is this EA's when the POSITION it belongs to was opened by this EA. The closing
+   // deal's own magic number cannot decide that: it is 0 when the position is closed by hand
+   // and may be 0 when the server closes it at the protective stop. A week of history finds
+   // the opening deal of a position that was held over a weekend or a holiday.
    if(HistorySelect(day - 7 * 86400, now + 60))
      {
       long own[];
       int  n_own = 0;
       int  deals = HistoryDealsTotal();
-      for(int i = 0; i < deals; i++)                  // oldest first: an entry comes before its exit
+      for(int i = 0; i < deals; i++)                  // 1. the positions this EA opened
         {
          ulong d = HistoryDealGetTicket(i);
          if(d == 0) continue;
          if(HistoryDealGetString(d, DEAL_SYMBOL) != _Symbol) continue;
+         if((ulong)HistoryDealGetInteger(d, DEAL_MAGIC) != InpMagic) continue;
+         if((ENUM_DEAL_ENTRY)HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN) continue;
+         ArrayResize(own, n_own + 1, 64);
+         own[n_own] = HistoryDealGetInteger(d, DEAL_POSITION_ID);
+         n_own++;
+        }
+      for(int i = 0; i < deals; i++)                  // 2. today's deals of those positions, whoever closed them
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0) continue;
+         if(HistoryDealGetString(d, DEAL_SYMBOL) != _Symbol) continue;
+         if((datetime)HistoryDealGetInteger(d, DEAL_TIME) < day) continue;   // only today's money counts
+         bool mine = ((ulong)HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic); // the EA's own entry or close
          long pos_id = HistoryDealGetInteger(d, DEAL_POSITION_ID);
-         if((ulong)HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic && HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN)
-           {
-            ArrayResize(own, n_own + 1, 64);
-            own[n_own] = pos_id;
-            n_own++;
-           }
-         if((datetime)HistoryDealGetInteger(d, DEAL_TIME) < day)
-            continue;                                // only today's money counts
-         bool mine = false;
          for(int j = n_own - 1; j >= 0 && !mine; j--)
             mine = (own[j] == pos_id);
          if(mine)

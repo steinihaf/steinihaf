@@ -63,7 +63,10 @@ screenshot.
 | Deposit / leverage | your account's |
 | Delays | Random delay |
 
-"Open prices only" does not work with this EA. The result of interest is the average
+"Open prices only" does not work with this EA. Two defaults make the EA take slightly
+fewer trades than the rule that was measured: the cap of 3 open trades drops about 5% of
+them, and with the fixed 0.01 lot the 2% daily loss stop starts to bite on deposits below
+about 10,000. For a like-for-like test set `InpMaxPositions = 8`, `InpDailyLossPercent = 0`. The result of interest is the average
 profit per trade after the tester's real spread and commission, and whether it holds in
 each half of the period. Send the report (Backtest tab > right-click > Report).
 
