@@ -1,7 +1,7 @@
 """Stage 2: can a model learn WHICH touches of the indicator's lines to trade?
 
-    python -m goldscalp.model train      walk-forward on the development period, picks the rule
-    python -m goldscalp.model holdout    applies the frozen model and rule to the untouched period
+    python -m goldscalp.model train [variant]     walk-forward on the development period, picks the rule
+    python -m goldscalp.model holdout [variant]   applies the frozen model and rule to the untouched period
 
 This is meta-labelling: the indicator proposes (a line was touched), a gradient-boosted
 tree model disposes (take it or skip it). Every feature is known at the close of the touch
@@ -102,10 +102,9 @@ def features(ev: pd.DataFrame, m1: B.M1, atr: np.ndarray, snaps) -> pd.DataFrame
     return X[FEATURES]
 
 
-def dataset(which_lines: str = "real", seed: int = 1):
-    data = S.load()
-    with open(S.CACHE / "snaps.pkl", "rb") as f:
-        snaps = pickle.load(f)
+def dataset(which_lines: str = "real", seed: int = 1, variant: str = "all"):
+    data = S.load(variant)
+    snaps = S.load_snaps()
     m1 = B.load_m1(data["m1_path"])
     atr = E.atr_m1(m1)
     ev = data["real"] if which_lines == "real" else data["placebo"][data["placebo"]["seed"] == seed]
@@ -125,11 +124,10 @@ def walk_forward(ev: pd.DataFrame, X: pd.DataFrame) -> pd.Series:
     quarters = sorted(q.unique())
     oof = pd.Series(np.nan, index=ev.index)
     for k in range(2, len(quarters)):
-        tr = (q < quarters[k]).to_numpy()
         te = (q == quarters[k]).to_numpy()
         # purge: drop training trades still open when the test quarter starts
         cut = ev.loc[te, "time"].min() - pd.Timedelta(minutes=C.MAX_HOLD_MINUTES + 5)
-        tr &= (ev["time"] < cut).to_numpy()
+        tr = ((q < quarters[k]) & (ev["time"] < cut)).to_numpy()
         if tr.sum() < 2000 or te.sum() == 0:
             continue
         model = _fit(X[tr], (ev.loc[tr, "r"] > 0).astype(int))
@@ -150,11 +148,11 @@ def pick_threshold(ev: pd.DataFrame, prob: pd.Series, out=print):
     return best
 
 
-def train(out=print):
-    ev_all, X_all = dataset("real")
+def train(variant="all", out=print):
+    ev_all, X_all = dataset("real", variant=variant)
     tr = ((ev_all["time"] >= C.WARMUP_END) & (ev_all["time"] < C.TRAIN_END)).to_numpy()
     ev, X = ev_all[tr].reset_index(drop=True), X_all[tr].reset_index(drop=True)
-    out(f"# Stage 2 - development period: {len(ev)} tradable touches")
+    out(f"# Stage 2 [{variant}] - development period: {len(ev)} tradable touches")
     n, mean, t = S.clustered(ev, "r")
     out(f"Taking every touch: mean R {mean:+.3f} (t {t:+.1f}).")
     out("")
@@ -176,7 +174,7 @@ def train(out=print):
     out("")
     out("Features by gain: " + ", ".join(f"{k} {v / imp.sum():.0%}" for k, v in imp.head(8).items()))
     frozen = {"model": model, "threshold": best[0] if best else None, "walk_forward": best}
-    with open(S.CACHE / "model.pkl", "wb") as f:
+    with open(S.CACHE / f"model_{variant}.pkl", "wb") as f:
         pickle.dump(frozen, f)
     out("")
     if best is None:
@@ -187,17 +185,17 @@ def train(out=print):
     return frozen
 
 
-def holdout(out=print):
-    with open(S.CACHE / "model.pkl", "rb") as f:
+def holdout(variant="all", out=print):
+    with open(S.CACHE / f"model_{variant}.pkl", "rb") as f:
         frozen = pickle.load(f)
     if frozen["threshold"] is None:
         out("No frozen rule: nothing to test.")
         return
-    out(f"# Stage 2 - holdout, frozen rule: win probability >= {frozen['threshold']:.2f}")
+    out(f"# Stage 2 [{variant}] - holdout, frozen rule: win probability >= {frozen['threshold']:.2f}")
     out("| Lines | Period | Every touch: mean R | Model's picks: trades | Mean R | t (by day) | Win rate |")
     out("|---|---|---|---|---|---|---|")
     for lines in ("real", "placebo"):
-        ev_all, X_all = dataset(lines)
+        ev_all, X_all = dataset(lines, variant=variant)
         for which in ("holdout", "seen"):
             m = S.period(ev_all, which).index
             ev, X = ev_all.loc[m], X_all.loc[m]
@@ -212,11 +210,12 @@ def holdout(out=print):
 
 
 def main(argv=None) -> int:
-    cmd = (sys.argv[1:] if argv is None else argv) or ["train"]
+    cmd = list(sys.argv[1:] if argv is None else argv) or ["train"]
+    variant = cmd[1] if len(cmd) > 1 else "all"
     if cmd[0] == "train":
-        train()
+        train(variant)
     elif cmd[0] == "holdout":
-        holdout()
+        holdout(variant)
     else:
         print(__doc__)
         return 2

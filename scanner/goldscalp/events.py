@@ -73,7 +73,10 @@ class Detector:
         p = price[k] if isinstance(price, np.ndarray) else np.full(len(k), price)
         return idx[k], np.where(sup[k], 1, -1), p, z[k]
 
-    def run(self, snaps: dict[str, TFSnapshots], placebo_seed: int | None = None) -> pd.DataFrame:
+    def run(self, snaps: dict[str, TFSnapshots], placebo_seed: int | None = None,
+            max_rank: int | None = None, use_trend: bool = True) -> pd.DataFrame:
+        """max_rank: use only the newest N support/resistance lines of each timeframe (the
+        indicator's "how many lines" input). use_trend=False ignores the trend lines."""
         out = {k: [] for k in ("t", "side", "price", "zone", "tf", "kind", "rank", "level_time")}
         t_arr = self.m1.time
 
@@ -92,11 +95,13 @@ class Detector:
                 if a >= self.n:
                     continue
                 for rank, (lt, price) in enumerate(sr, 1):
+                    if max_rank is not None and rank > max_rank:
+                        break
                     if placebo_seed is not None:
                         price = price * (1.0 + _placebo_shift(lt, code, KIND_SR, placebo_seed))
                     add(self._touch(a, b, price), code, KIND_SR, rank, lt)
                 for kind, line in ((KIND_TREND_DN, dn), (KIND_TREND_UP, up)):
-                    if line is None:
+                    if line is None or not use_trend:
                         continue
                     t_old, p_old, t_new, p_new = line
                     if t_old < t_arr[0]:

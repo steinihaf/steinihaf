@@ -1,8 +1,12 @@
 """Stage 1: do the indicator's lines matter for a gold scalp?
 
-    python -m goldscalp.study build      replay the indicator, find touches, simulate (cached)
-    python -m goldscalp.study train      real lines vs placebo lines on the development period
-    python -m goldscalp.study holdout    the same tables on the untouched period (run once)
+    python -m goldscalp.study build [variant]     replay the indicator, find touches, simulate (cached)
+    python -m goldscalp.study train [variant]     real lines vs placebo lines on the development period
+    python -m goldscalp.study holdout [variant]   the same tables on the untouched period (run once)
+
+Variants (which of the indicator's lines are used):
+    all   every line with the indicator's default inputs (8 S/R lines per timeframe + trend lines)
+    sr2   support/resistance lines only, the newest 2 per timeframe, no trend lines
 
 "Placebo" lines are the indicator's own lines moved 0.15%-0.40% away. They appear and
 disappear exactly when the real ones do, so anything that real and placebo lines share is
@@ -25,36 +29,52 @@ from . import levels as L
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = ROOT / ".cache" / "goldscalp"
 PLACEBO_SEEDS = (1, 2, 3, 4, 5)
+VARIANTS = {"all": dict(max_rank=None, use_trend=True),
+            "sr2": dict(max_rank=2, use_trend=False)}
 SETUP = {1: "bounce", 2: "break"}
 TF_NAME = {v: k for k, v in E.TF_CODE.items()}
 
 
-def build(m1_path, d1_path, mode="close", log=print):
+def build(m1_path, d1_path, variant="all", mode="close", log=print):
     CACHE.mkdir(parents=True, exist_ok=True)
     m1 = B.load_m1(m1_path)
     log(f"{len(m1)} one-minute bars, {pd.Timestamp(m1.time[0])} .. {pd.Timestamp(m1.time[-1])} (server time)")
-    hist = B.load_daily_history(d1_path, m1.time[0])
-    snaps = L.replay_all(m1, hist, log=log)
+    snap_file = CACHE / "snaps.pkl"
+    snaps = None
+    if snap_file.exists():                          # the replay does not depend on the variant
+        with open(snap_file, "rb") as f:
+            saved = pickle.load(f)
+        if saved.get("m1_path") == str(m1_path) and saved.get("bars") == len(m1):
+            snaps = saved["snaps"]
+    if snaps is None:
+        hist = B.load_daily_history(d1_path, m1.time[0])
+        snaps = L.replay_all(m1, hist, log=log)
+        with open(snap_file, "wb") as f:
+            pickle.dump({"snaps": snaps, "m1_path": str(m1_path), "bars": len(m1)}, f)
     det = E.Detector(m1)
-    real = E.simulate(det.run(snaps), det, mode=mode)
-    log(f"real lines: {len(real)} touches")
+    opts = VARIANTS[variant]
+    real = E.simulate(det.run(snaps, **opts), det, mode=mode)
+    log(f"[{variant}] real lines: {len(real)} touches")
     placebo = []
     for seed in PLACEBO_SEEDS:
-        p = E.simulate(det.run(snaps, placebo_seed=seed), det, mode=mode)
+        p = E.simulate(det.run(snaps, placebo_seed=seed, **opts), det, mode=mode)
         p["seed"] = seed
         placebo.append(p)
-        log(f"placebo {seed}: {len(p)} touches")
-    with open(CACHE / "stage1.pkl", "wb") as f:
+    log(f"[{variant}] placebo: {sum(len(p) for p in placebo) / len(placebo):.0f} touches per set")
+    with open(CACHE / f"stage1_{variant}.pkl", "wb") as f:
         pickle.dump({"real": real, "placebo": pd.concat(placebo, ignore_index=True), "mode": mode,
-                     "m1_path": str(m1_path), "d1_path": str(d1_path)}, f)
-    with open(CACHE / "snaps.pkl", "wb") as f:
-        pickle.dump(snaps, f)
+                     "variant": variant, "m1_path": str(m1_path), "d1_path": str(d1_path)}, f)
     return real
 
 
-def load():
-    with open(CACHE / "stage1.pkl", "rb") as f:
+def load(variant="all"):
+    with open(CACHE / f"stage1_{variant}.pkl", "rb") as f:
         return pickle.load(f)
+
+
+def load_snaps():
+    with open(CACHE / "snaps.pkl", "rb") as f:
+        return pickle.load(f)["snaps"]
 
 
 def period(df: pd.DataFrame, which: str) -> pd.DataFrame:
@@ -92,10 +112,10 @@ def _fmt(n, mean, t):
     return f"{mean:+.3f} (t {t:+.1f}, n={n})"
 
 
-def report(which: str, out=print) -> None:
-    data = load()
+def report(which: str, variant: str = "all", out=print) -> None:
+    data = load(variant)
     real, plc = period(data["real"], which), period(data["placebo"], which)
-    out(f"# Stage 1 - {which} period: {real['time'].min().date()} to {real['time'].max().date()}")
+    out(f"# Stage 1 [{variant}] - {which} period: {real['time'].min().date()} to {real['time'].max().date()}")
     out(f"Simulator: {data['mode']}. Touches: {len(real)} on real lines, "
         f"{len(plc) / len(PLACEBO_SEEDS):.0f} per placebo set. Cost charged: {C.COST} USD/oz.")
     out("")
@@ -132,6 +152,8 @@ def report(which: str, out=print) -> None:
     out("|---|---|---|---|")
     groups = [("support/resistance lines", lambda d: d["has_sr"] == 1),
               ("trend lines", lambda d: (d["has_trend"] == 1) & (d["has_sr"] == 0)),
+              ("lines of H1 and above", lambda d: d["tf"] >= E.TF_CODE["H1"]),
+              ("lines below H1", lambda d: d["tf"] < E.TF_CODE["H1"]),
               ("two or more lines together", lambda d: d["n_lines"] >= 2),
               ("Asia (server 01-09)", lambda d: d["hour"] < 9),
               ("London (server 09-15)", lambda d: (d["hour"] >= 9) & (d["hour"] < 15)),
@@ -154,6 +176,17 @@ def report(which: str, out=print) -> None:
             r = real[real["setup"] == s]
             cells.append(f"{(r['r'] + (C.COST - cost) / r['risk']).mean():+.3f}")
         out(f"| {cost:.2f} | {cells[0]} | {cells[1]} |")
+    out("")
+    out("## F. Going WITH the move through the line: enter at the touch bar's close in the direction")
+    out("price was travelling, exit 15 or 60 minutes later (no stop, no target), USD per ounce")
+    out("| Hold | Real: gross | Real: after cost | Placebo: gross | Real minus placebo (gross) |")
+    out("|---|---|---|---|---|")
+    for col, name in (("f15", "15 minutes"), ("f60", "60 minutes")):
+        rr_ = real.assign(g=-real[col] * real["atr"]); pp_ = plc.assign(g=-plc[col] * plc["atr"])
+        rr_["net"] = rr_["g"] - C.COST
+        d, t = paired(rr_, pp_, "g")
+        out(f"| {name} | {_fmt(*clustered(rr_, 'g'))} | {_fmt(*clustered(rr_, 'net'))} | "
+            f"{_fmt(*clustered(pp_, 'g'))} | {d:+.3f} (t {t:+.1f}) |")
     r = real[real["setup"] > 0]
     out("")
     out(f"Typical one-minute bar A: median {real['atr'].median():.2f} USD. Stop distance: median "
@@ -163,12 +196,17 @@ def report(which: str, out=print) -> None:
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0] if argv else "train"
+    variant = argv[1] if len(argv) > 1 else "all"
+    if variant not in VARIANTS:
+        print(f"unknown variant {variant!r}; choose from {', '.join(VARIANTS)}")
+        return 2
     if cmd == "build":
-        m1 = argv[1] if len(argv) > 1 else ROOT / ".cache" / "xau_m1.csv.gz"
-        d1 = argv[2] if len(argv) > 2 else ROOT / ".cache" / "xau_d1.csv.gz"
-        build(m1, d1)
+        m1 = argv[2] if len(argv) > 2 else ROOT / ".cache" / "xau_m1.csv.gz"
+        d1 = argv[3] if len(argv) > 3 else ROOT / ".cache" / "xau_d1.csv.gz"
+        mode = argv[4] if len(argv) > 4 else "close"
+        build(m1, d1, variant, mode)
     elif cmd in ("train", "holdout", "seen"):
-        report(cmd)
+        report(cmd, variant)
     else:
         print(__doc__)
         return 2
