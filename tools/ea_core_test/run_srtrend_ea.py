@@ -6,8 +6,8 @@ subset of MQL5 that is also valid C++. This script compiles exactly that block a
 
   1. ZigZag, support/resistance lines and the trend-line anchors against the Python port of
      the SRTrend_MT5_v2 indicator (scanner/goldscalp/srtrend.py) on random bars;
-  2. the line value, the ATR and the break / touch rule against a small Python reference
-     written here from the EA's description.
+  2. the line value, the ATR, the break / touch rule, the RSI and the RSI-divergence test
+     against small Python references written here from the EA's description.
 
 What it cannot check is the EA's use of the terminal: reading bars of each timeframe,
 placing a trend line in time, sending and closing orders. That needs MetaEditor and the
@@ -65,6 +65,17 @@ int main(int argc, char **argv)
          int32_t s = SRT_LineSignal(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], sw[0] != 0, sw[1] != 0);
          double lv = SRT_LineValue(v[0], 30.0 + v[10], v[1], v[10], v[11]);
          fwrite(&s, 4, 1, o); fwrite(&lv, 8, 1, o);
+        }
+      else if(mode == 4)
+        {
+         int32_t hdr[6]; double min_rsi;
+         if(fread(hdr, 4, 6, f) != 6 || fread(&min_rsi, 8, 1, f) != 1) return 2;
+         std::vector<double> h = rd(f, hdr[0]), l = rd(f, hdr[0]), c = rd(f, hdr[0]), rsi(hdr[0], 0.0);
+         int32_t nv = SRT_RSI(c.data(), hdr[0], hdr[1], rsi.data());
+         int32_t usable = nv - hdr[5];
+         int32_t bear = SRT_Divergence(h.data(), l.data(), rsi.data(), usable, -1, hdr[2], hdr[3], hdr[4], min_rsi);
+         int32_t bull = SRT_Divergence(h.data(), l.data(), rsi.data(), usable, +1, hdr[2], hdr[3], hdr[4], min_rsi);
+         fwrite(&nv, 4, 1, o); fwrite(rsi.data(), 8, hdr[0], o); fwrite(&bear, 4, 1, o); fwrite(&bull, 4, 1, o);
         }
       else
         {
@@ -197,11 +208,87 @@ def check_atr(exe: Path, workdir: Path, cases: int = 2000) -> int:
     return bad
 
 
+def ref_rsi(close_old_first: np.ndarray, period: int) -> np.ndarray:
+    """MetaTrader's RSI in chronological order; NaN until `period` changes are available."""
+    out = np.full(len(close_old_first), np.nan)
+    diff = np.diff(close_old_first)
+    up, dn = np.clip(diff, 0, None), np.clip(-diff, 0, None)
+    if len(diff) < period:
+        return out
+    g, l = up[:period].mean(), dn[:period].mean()
+    for t in range(period, len(close_old_first)):
+        if t > period:
+            g = (g * (period - 1) + up[t - 1]) / period
+            l = (l * (period - 1) + dn[t - 1]) / period
+        out[t] = 100 - 100 / (1 + g / l) if l != 0 else (100.0 if g != 0 else 50.0)
+    return out
+
+
+def ref_divergence(price, rsi, usable, recent, lookback, swing, min_rsi) -> int:
+    """Bearish form on `price` = highs (newest first). The bullish form is this on negated
+    lows and negated RSI. Returns the index of the earlier swing or -1."""
+    if usable < recent + 2 * swing + 1:
+        return -1
+    top, rsi_top = price[:recent].max(), rsi[:recent].max()
+    for b in range(recent + swing, min(lookback, usable - 1 - swing) + 1):
+        if price[recent:b + 1].max() > top:                # price was higher on the way back
+            return -1
+        window = slice(b - swing, b + swing + 1)
+        if price[b] >= price[window].max() and rsi[window].max() - rsi_top >= min_rsi:
+            return b
+    return -1
+
+
+def check_divergence(exe: Path, workdir: Path, cases: int = 30000) -> int:
+    rng = np.random.default_rng(314)
+    parts, expect = [struct.pack("<ii", 4, cases)], []
+    found = {"bear": 0, "bull": 0}
+    for k in range(cases):
+        n = int(rng.choice([20, 60, 150, 320]))
+        period = int(rng.choice([14, 7, 21]))
+        recent, swing = int(rng.choice([1, 3, 5])), int(rng.choice([1, 3, 5]))
+        lookback = int(rng.choice([recent + swing, 30, 60, 400]))
+        min_rsi = float(rng.choice([0.0, 2.0, 6.0]))
+        drop = int(rng.choice([0, 4 * period]))
+        tick = float(rng.choice([0.01, 0.25]))             # coarse prices give equal highs / lows
+        c = np.round((100 + np.cumsum(rng.normal(0, 0.5, n))) / tick) * tick
+        if k % 50 == 0:
+            c[:] = c[0]                                    # flat market: RSI 50 everywhere
+        h = c + np.round(rng.exponential(0.3, n) / tick) * tick
+        l = c - np.round(rng.exponential(0.3, n) / tick) * tick
+        parts += [struct.pack("<6id", n, period, recent, lookback, swing, drop, min_rsi),
+                  h.tobytes(), l.tobytes(), c.tobytes()]
+        rsi = ref_rsi(c[::-1], period)[::-1]               # newest first, like the EA's arrays
+        nv = max(n - period, 0)
+        usable = nv - drop
+        r = np.nan_to_num(rsi)
+        bear = ref_divergence(h, r, usable, recent, lookback, swing, min_rsi)
+        bull = ref_divergence(-l, -r, usable, recent, lookback, swing, min_rsi)
+        found["bear"] += bear >= 0
+        found["bull"] += bull >= 0
+        expect.append((n, nv, rsi, bear, bull))
+    out = run(exe, workdir, b"".join(parts))
+    pos, bad_rsi, bad_div = 0, 0, 0
+    for n, nv, rsi, bear, bull in expect:
+        (got_nv,) = struct.unpack_from("<i", out, pos); pos += 4
+        got = np.frombuffer(out, dtype="<f8", count=n, offset=pos); pos += 8 * n
+        got_bear, got_bull = struct.unpack_from("<2i", out, pos); pos += 8
+        if got_nv != nv or (nv > 0 and not np.allclose(got[:nv], rsi[:nv], rtol=0, atol=1e-9)):
+            bad_rsi += 1
+        if (got_bear, got_bull) != (bear, bull):
+            bad_div += 1
+    print(f"RSI: {cases - bad_rsi} of {cases} random series match the reference")
+    print(f"RSI divergence: {cases - bad_div} of {cases} random cases match the reference "
+          f"({found['bear']} bearish, {found['bull']} bullish among them)")
+    return bad_rsi + bad_div
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as d:
         workdir = Path(d)
         exe = build(workdir)
-        bad = check_lines(exe, workdir) + check_signal(exe, workdir) + check_atr(exe, workdir)
+        bad = (check_lines(exe, workdir) + check_signal(exe, workdir) + check_atr(exe, workdir)
+               + check_divergence(exe, workdir))
     print("PASS" if bad == 0 else f"FAIL: {bad} mismatches")
     return 0 if bad == 0 else 1
 

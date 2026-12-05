@@ -14,6 +14,11 @@
 //| You choose, per timeframe, how many support/resistance lines are |
 //| used (0 = none) and whether its trend lines are used.            |
 //|                                                                  |
+//| RSI DIVERGENCE FILTER (v1.10): a touch is traded only when the   |
+//| RSI disagrees with price. Sell: price is at a new high but the   |
+//| RSI is lower than at an earlier swing high. Buy: price is at a   |
+//| new low but the RSI is higher than at an earlier swing low.      |
+//|                                                                  |
 //| Decisions are made once per closed candle of the signal          |
 //| timeframe, against the lines that were already there when that   |
 //| candle opened. The stop goes beyond the line; the target is a    |
@@ -25,7 +30,7 @@
 //| Needs a hedging account (one position per trade).                |
 //+------------------------------------------------------------------+
 #property copyright "Stein + Claude"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Trades breaks and touches of the SRTrend indicator's lines on H4 / D1 / W1."
 #property description "New and untested: Strategy Tester and demo account first."
 
@@ -35,6 +40,13 @@ enum SRT_LOTMODE
   {
    SRT_LotFixed = 0,   // Fixed lot
    SRT_LotRisk  = 1    // Risk % of balance over the stop distance
+  };
+
+enum SRT_DIVMODE
+  {
+   SRT_DivOff   = 0,   // Off: no RSI filter
+   SRT_DivTouch = 1,   // Touch trades need RSI divergence
+   SRT_DivAll   = 2    // Every trade needs RSI divergence (breaks too)
   };
 
 enum SRT_SIDES
@@ -70,6 +82,14 @@ input int    InpATRPeriod      = 14;     // Candles used for the average candle 
 input double InpZoneATR        = 0.15;   // Touch: price must come within this many ATR of the line
 input double InpBreakATR       = 0.10;   // Break: the candle must close this many ATR beyond the line
 input int    InpCooldownBars   = 5;      // After a trade on a line, leave that line alone for this many candles
+
+input group "=== RSI divergence filter (measured on the signal candles) ==="
+input SRT_DIVMODE InpDivFilter = SRT_DivTouch; // Which trades need RSI divergence
+input int    InpRSIPeriod      = 14;     // RSI period
+input int    InpDivRecentBars  = 5;      // The new high / low must be within this many last candles
+input int    InpDivLookback    = 60;     // The earlier swing may be at most this many candles back
+input int    InpDivSwing       = 3;      // Earlier swing: highest / lowest of this many candles on each side
+input double InpDivMinRSI      = 2.0;    // The RSI must differ by at least this many points
 
 input group "=== Stop, target, size ==="
 input double InpStopATR        = 1.0;    // Stop: this many ATR beyond the line
@@ -374,6 +394,115 @@ int SRT_LineSignal(const double line_prev, const double line_now,
      }
    return 0;
   }
+
+//+------------------------------------------------------------------+
+//| RSI as MetaTrader calculates it (Wilder smoothing, started from  |
+//| a plain average). close[]: n values, index 0 = newest. rsi[]     |
+//| (size n) is filled for indices 0 .. n - period - 1; the return   |
+//| value is how many that is. The oldest few dozen values are still |
+//| settling and should not be used.                                 |
+//+------------------------------------------------------------------+
+double SRT_RSIValue(const double gain, const double loss)
+  {
+   if(loss != 0.0)
+      return 100.0 - 100.0 / (1.0 + gain / loss);
+   return (gain != 0.0) ? 100.0 : 50.0;
+  }
+
+int SRT_RSI(const double &close[], const int n, const int period, double &rsi[])
+  {
+   if(period < 1 || n < period + 1)
+      return 0;
+   double gain = 0.0, loss = 0.0;
+   int start = n - 1 - period;
+   for(int i = n - 2; i >= start; i--)
+     {
+      double d = close[i] - close[i + 1];
+      if(d > 0.0)
+         gain += d;
+      else
+         loss -= d;
+     }
+   gain /= period;
+   loss /= period;
+   rsi[start] = SRT_RSIValue(gain, loss);
+   for(int i = start - 1; i >= 0; i--)
+     {
+      double d = close[i] - close[i + 1];
+      gain = (gain * (period - 1) + (d > 0.0 ? d : 0.0)) / period;
+      loss = (loss * (period - 1) + (d < 0.0 ? -d : 0.0)) / period;
+      rsi[i] = SRT_RSIValue(gain, loss);
+     }
+   return start + 1;
+  }
+
+//+------------------------------------------------------------------+
+//| RSI divergence at the newest candle (index 0 = newest).          |
+//| dir = -1, bearish: the highest high of the last `recent` candles |
+//| is the highest high all the way back to an earlier swing high    |
+//| (a candle whose high is the highest of `swing` candles on each   |
+//| side, at most `lookback` candles back), and the RSI peaked at    |
+//| least min_rsi points higher around that swing than it has in the |
+//| last `recent` candles: price higher, RSI lower.                  |
+//| dir = +1, bullish: the mirror image with lows and RSI troughs.   |
+//| n_valid: indices 0 .. n_valid - 1 of all three arrays are usable.|
+//| Returns the index of the earlier swing, or -1 = no divergence.   |
+//+------------------------------------------------------------------+
+int SRT_Divergence(const double &high[], const double &low[], const double &rsi[], const int n_valid,
+                   const int dir, const int recent, const int lookback, const int swing, const double min_rsi)
+  {
+   if(recent < 1 || swing < 1 || n_valid < recent + 2 * swing + 1)
+      return -1;
+   double price_ext = (dir < 0) ? high[0] : low[0];
+   double rsi_ext = rsi[0];
+   for(int i = 1; i < recent; i++)
+     {
+      if(dir < 0)
+        {
+         if(high[i] > price_ext) price_ext = high[i];
+         if(rsi[i] > rsi_ext) rsi_ext = rsi[i];
+        }
+      else
+        {
+         if(low[i] < price_ext) price_ext = low[i];
+         if(rsi[i] < rsi_ext) rsi_ext = rsi[i];
+        }
+     }
+   int last = lookback;
+   if(last > n_valid - 1 - swing)
+      last = n_valid - 1 - swing;
+   for(int b = recent; b <= last; b++)
+     {
+      if(dir < 0 && high[b] > price_ext)
+         return -1;                                  // price was higher in between: not a new high
+      if(dir > 0 && low[b] < price_ext)
+         return -1;
+      if(b < recent + swing)
+         continue;                                   // the swing must lie clear of the recent candles
+      bool is_swing = true;
+      double rsi_swing = rsi[b];
+      for(int j = b - swing; j <= b + swing; j++)
+        {
+         if(dir < 0)
+           {
+            if(high[j] > high[b]) is_swing = false;
+            if(rsi[j] > rsi_swing) rsi_swing = rsi[j];
+           }
+         else
+           {
+            if(low[j] < low[b]) is_swing = false;
+            if(rsi[j] < rsi_swing) rsi_swing = rsi[j];
+           }
+        }
+      if(!is_swing)
+         continue;
+      if(dir < 0 && rsi_swing - rsi_ext >= min_rsi)
+         return b;
+      if(dir > 0 && rsi_ext - rsi_swing >= min_rsi)
+         return b;
+     }
+   return -1;
+  }
 //--- CORE END --------------------------------------------------------
 
 //+------------------------------------------------------------------+
@@ -427,6 +556,7 @@ bool     g_saved_ok   = false;
 string   g_status     = "starting";
 string   g_last_signal = "none yet";
 bool     g_loss_noted = false;
+bool     g_div_noted  = false;
 
 //+------------------------------------------------------------------+
 //| Small helpers                                                     |
@@ -850,6 +980,25 @@ bool SRT_Open(const int dir, const double line, const double atr, const string w
   }
 
 //+------------------------------------------------------------------+
+//| Mark a divergence that was traded: a line over the two highs     |
+//| (sell) or under the two lows (buy) that the RSI disagreed with.  |
+//+------------------------------------------------------------------+
+void SRT_DrawDivergence(const int dir, const datetime t1, const double p1, const datetime t2, const double p2)
+  {
+   if(!InpDrawLines || t1 == 0 || t2 == 0)
+      return;
+   string name = "SRT_Div_" + IntegerToString((long)t2) + ((dir > 0) ? "_buy" : "_sell");
+   if(ObjectFind(0, name) >= 0)
+      return;
+   ObjectCreate(0, name, OBJ_TREND, 0, t1, p1, t2, p2);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, (dir > 0) ? clrLime : clrOrangeRed);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, 2);
+   ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetString(0, name, OBJPROP_TEXT, (dir > 0) ? "RSI divergence: buy" : "RSI divergence: sell");
+  }
+
+//+------------------------------------------------------------------+
 //| Test the signal candle that just closed against the lines that   |
 //| were there when it opened. At most one buy and one sell come out |
 //| of a candle; if both appear, neither is taken.                   |
@@ -871,9 +1020,54 @@ void SRT_CheckSignals()
    double zone = InpZoneATR * atr, buf = InpBreakATR * atr;
    long cooldown = (long)InpCooldownBars * PeriodSeconds(InpSignalTF);
 
+   // RSI divergence on the closed signal candles: bear_b / bull_b = how many candles back
+   // the earlier swing is, -1 = no divergence.
+   int bear_b = -1, bull_b = -1;
+   datetime bear_t1 = 0, bear_t2 = 0, bull_t1 = 0, bull_t2 = 0;
+   double   bear_p1 = 0.0, bear_p2 = 0.0, bull_p1 = 0.0, bull_p2 = 0.0;
+   if(InpDivFilter != SRT_DivOff)
+     {
+      int want = InpDivLookback + InpDivSwing + 2 + 250;
+      MqlRates d[];
+      ArraySetAsSeries(d, true);
+      int got = CopyRates(_Symbol, InpSignalTF, 1, want, d);
+      int usable = 0;
+      double dh[], dl[], dc[], drsi[];
+      if(got > InpRSIPeriod + 1)
+        {
+         ArrayResize(dh, got); ArrayResize(dl, got); ArrayResize(dc, got); ArrayResize(drsi, got);
+         for(int i = 0; i < got; i++)
+           { dh[i] = d[i].high; dl[i] = d[i].low; dc[i] = d[i].close; drsi[i] = 0.0; }
+         usable = SRT_RSI(dc, got, InpRSIPeriod, drsi) - 4 * InpRSIPeriod;   // drop the values still settling
+        }
+      if(usable < InpDivRecentBars + 2 * InpDivSwing + 1)
+        {
+         if(!g_div_noted)
+            PrintFormat("SRTrend EA: only %d %s candles of history - too few for the RSI divergence filter, so filtered trades are not taken yet.",
+                        MathMax(got, 0), EnumToString(InpSignalTF));
+         g_div_noted = true;
+        }
+      else
+        {
+         bear_b = SRT_Divergence(dh, dl, drsi, usable, -1, InpDivRecentBars, InpDivLookback, InpDivSwing, InpDivMinRSI);
+         bull_b = SRT_Divergence(dh, dl, drsi, usable, +1, InpDivRecentBars, InpDivLookback, InpDivSwing, InpDivMinRSI);
+         int hi_i = 0, lo_i = 0;
+         for(int i = 1; i < InpDivRecentBars; i++)
+           {
+            if(dh[i] > dh[hi_i]) hi_i = i;
+            if(dl[i] < dl[lo_i]) lo_i = i;
+           }
+         if(bear_b >= 0)
+           { bear_t1 = d[bear_b].time; bear_p1 = dh[bear_b]; bear_t2 = d[hi_i].time; bear_p2 = dh[hi_i]; }
+         if(bull_b >= 0)
+           { bull_t1 = d[bull_b].time; bull_p1 = dl[bull_b]; bull_t2 = d[lo_i].time; bull_p2 = dl[lo_i]; }
+        }
+     }
+
    int    buy_k = -1, sell_k = -1, buy_slot = -1, sell_slot = -1;
    double buy_line = 0.0, sell_line = 0.0;
    string buy_what = "", sell_what = "";
+   bool   buy_div = false, sell_div = false;
 
    for(int k = SRT_TFS - 1; k >= 0; k--)              // highest timeframe first
      {
@@ -918,11 +1112,19 @@ void SRT_CheckSignals()
                                   r[0].high, r[0].low, r[0].close, zone, buf, touch, brk);
          if(sig == 0)
             continue;
-         string what = ((sig == 2 || sig == -2) ? "break of " : "touch of ") + label;
+         bool is_touch = (sig == 1 || sig == -1);
+         string what = (is_touch ? "touch of " : "break of ") + label;
+         bool filtered = (InpDivFilter == SRT_DivAll || (InpDivFilter == SRT_DivTouch && is_touch));
+         if(filtered && ((sig > 0) ? bull_b : bear_b) < 0)
+           {
+            PrintFormat("SRTrend EA: %s would be a %s, but there is no RSI divergence - not traded.",
+                        what, (sig > 0 ? "buy" : "sell"));
+            continue;
+           }
          if(sig > 0 && buy_k < 0)
-           { buy_k = k; buy_slot = slot; buy_line = now_v; buy_what = what; }
+           { buy_k = k; buy_slot = slot; buy_line = now_v; buy_what = what; buy_div = filtered; }
          if(sig < 0 && sell_k < 0)
-           { sell_k = k; sell_slot = slot; sell_line = now_v; sell_what = what; }
+           { sell_k = k; sell_slot = slot; sell_line = now_v; sell_what = what; sell_div = filtered; }
         }
      }
 
@@ -934,11 +1136,21 @@ void SRT_CheckSignals()
    if(buy_k >= 0 && InpSides != SRT_SellOnly)
      {
       g_tf[buy_k].last_trade[buy_slot] = r[0].time;   // the line is used, whether or not the order goes through
+      if(buy_div)
+        {
+         PrintFormat("SRTrend EA: RSI divergence - price made a lower low than %d candles ago, the RSI a higher low.", bull_b + 1);
+         SRT_DrawDivergence(+1, bull_t1, bull_p1, bull_t2, bull_p2);
+        }
       SRT_Open(+1, buy_line, atr, buy_what);
      }
    if(sell_k >= 0 && InpSides != SRT_BuyOnly)
      {
       g_tf[sell_k].last_trade[sell_slot] = r[0].time;
+      if(sell_div)
+        {
+         PrintFormat("SRTrend EA: RSI divergence - price made a higher high than %d candles ago, the RSI a lower high.", bear_b + 1);
+         SRT_DrawDivergence(-1, bear_t1, bear_p1, bear_t2, bear_p2);
+        }
       SRT_Open(-1, sell_line, atr, sell_what);
      }
   }
@@ -1008,6 +1220,12 @@ int OnInit()
       Print("SRTrend EA: the risk % must be above 0.");
       return INIT_PARAMETERS_INCORRECT;
      }
+   if(InpDivFilter != SRT_DivOff && (InpRSIPeriod < 2 || InpDivRecentBars < 1 || InpDivSwing < 1
+      || InpDivLookback < InpDivRecentBars + InpDivSwing || InpDivMinRSI < 0.0))
+     {
+      Print("SRTrend EA: RSI divergence settings are not valid (the lookback must reach past the recent candles plus the swing size).");
+      return INIT_PARAMETERS_INCORRECT;
+     }
    if(!InpTrendBreak && !InpSRBreak && !InpTouchSR && !InpTouchTrend)
      {
       Print("SRTrend EA: switch on at least one of the four things to trade.");
@@ -1054,12 +1272,14 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);
    trade.SetDeviationInPoints(InpSlippagePoints);
 
-   g_last_bar = 0; g_saved_for = 0; g_saved_ok = false;
+   g_last_bar = 0; g_saved_for = 0; g_saved_ok = false; g_div_noted = false;
    if(AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO && !MQLInfoInteger(MQL_TESTER))
       Print("SRTrend EA: WARNING - this is not a demo account. This EA is new and has not been shown to be profitable.");
-   PrintFormat("SRTrend EA: started on %s, signal candles %s. Trend break %s, S/R break %s, S/R touch %s, trend touch %s. Trading %s.",
+   PrintFormat("SRTrend EA: started on %s, signal candles %s. Trend break %s, S/R break %s, S/R touch %s, trend touch %s. RSI divergence filter: %s. Trading %s.",
                _Symbol, EnumToString(InpSignalTF), (InpTrendBreak ? "on" : "off"), (InpSRBreak ? "on" : "off"),
-               (InpTouchSR ? "on" : "off"), (InpTouchTrend ? "on" : "off"), (InpTradingOn ? "ON" : "OFF"));
+               (InpTouchSR ? "on" : "off"), (InpTouchTrend ? "on" : "off"),
+               (InpDivFilter == SRT_DivOff ? "off" : (InpDivFilter == SRT_DivTouch ? "touch trades" : "all trades")),
+               (InpTradingOn ? "ON" : "OFF"));
    return INIT_SUCCEEDED;
   }
 
