@@ -66,6 +66,40 @@ int main(int argc, char **argv)
          double lv = SRT_LineValue(v[0], 30.0 + v[10], v[1], v[10], v[11]);
          fwrite(&s, 4, 1, o); fwrite(&lv, 8, 1, o);
         }
+      else if(mode == 5)
+        {
+         int32_t hdr[3];
+         if(fread(hdr, 4, 3, f) != 3) return 2;
+         std::vector<double> c = rd(f, hdr[0]), v = rd(f, hdr[0]);
+         int32_t out[2] = {SRT_OBVState(c.data(), v.data(), hdr[0], hdr[1]), SRT_MAState(c.data(), hdr[0], hdr[2])};
+         fwrite(out, 4, 2, o);
+        }
+      else if(mode == 6)
+        {
+         int32_t cnt; double pct;
+         if(fread(&cnt, 4, 1, f) != 1 || fread(&pct, 8, 1, f) != 1) return 2;
+         std::vector<double> h = rd(f, cnt), l = rd(f, cnt), v = rd(f, cnt);
+         double out[3] = {0.0, 0.0, 0.0};
+         int32_t ok = SRT_ValueArea(h.data(), l.data(), v.data(), cnt, pct, out[0], out[1], out[2]) ? 1 : 0;
+         fwrite(&ok, 4, 1, o); fwrite(out, 8, 3, o);
+        }
+      else if(mode == 7)
+        {
+         int32_t hdr[3]; double min_price;
+         if(fread(hdr, 4, 3, f) != 3 || fread(&min_price, 8, 1, f) != 1) return 2;
+         std::vector<double> h = rd(f, hdr[0]), l = rd(f, hdr[0]);
+         double out = SRT_SwingTarget(h.data(), l.data(), hdr[0], hdr[1], hdr[2], min_price);
+         fwrite(&out, 8, 1, o);
+        }
+      else if(mode == 8)
+        {
+         int32_t hdr[2]; double v[15];
+         if(fread(hdr, 4, 2, f) != 2 || fread(v, 8, 15, f) != 15) return 2;
+         double out[2];
+         out[0] = SRT_StopPrice(hdr[0], hdr[1], v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+         out[1] = SRT_NewStop(hdr[1], v[0], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[6]);
+         fwrite(out, 8, 2, o);
+        }
       else if(mode == 4)
         {
          int32_t hdr[6]; double min_rsi;
@@ -283,12 +317,176 @@ def check_divergence(exe: Path, workdir: Path, cases: int = 30000) -> int:
     return bad_rsi + bad_div
 
 
+def check_volume_filters(exe: Path, workdir: Path, cases: int = 20000) -> int:
+    rng = np.random.default_rng(99)
+    parts, expect = [struct.pack("<ii", 5, cases)], []
+    for k in range(cases):
+        ma, period = int(rng.integers(2, 40)), int(rng.integers(2, 60))
+        n = int(rng.integers(1, 80))
+        c = np.round(100 + np.cumsum(rng.normal(0, 0.3, n)), 1)        # coarse: equal closes happen
+        v = rng.integers(0, 500, n).astype(float)
+        parts += [struct.pack("<3i", n, ma, period), c.tobytes(), v.tobytes()]
+        obv_state = 0
+        if n >= ma + 1:
+            chrono_c, chrono_v = c[:ma + 1][::-1], v[:ma][::-1]         # oldest first
+            obv = np.cumsum(np.sign(np.diff(chrono_c)) * chrono_v)
+            obv_state = int(np.sign(obv[-1] - obv.sum() / ma))
+        ma_state = 0
+        if n >= period:
+            total = 0.0
+            for x in c[:period]:
+                total += x
+            ma_state = int(np.sign(c[0] - total / period))
+        expect.append((obv_state, ma_state))
+    out = np.frombuffer(run(exe, workdir, b"".join(parts)), dtype="<i4").reshape(-1, 2)
+    bad = sum(1 for e, g in zip(expect, out) if e != (int(g[0]), int(g[1])))
+    ups = sum(1 for e in expect if e[0] > 0)
+    print(f"OBV and moving-average state: {cases - bad} of {cases} random cases match the reference "
+          f"({ups} with OBV above its average)")
+    return bad
+
+
+def ref_value_area(h, l, v, pct, bins=120):
+    lo, hi = l.min(), h.max()
+    if not hi > lo:
+        return None
+    step = (hi - lo) / bins
+    rows = np.zeros(bins)
+    for a, b, vol in zip(l, h, v):
+        first = min(max(int((a - lo) / step), 0), bins - 1)
+        last = min(int((b - lo) / step), bins - 1)
+        first = min(first, last)
+        rows[first:last + 1] += vol / (last - first + 1)
+    total = 0.0
+    for vol in v:
+        total += vol
+    if total <= 0:
+        return None
+    poc = int(np.argmax(rows))
+    top = bottom = poc
+    inside = rows[poc]
+    while inside < total * pct / 100.0:
+        up = rows[top + 1] if top + 1 < bins else -1.0
+        dn = rows[bottom - 1] if bottom >= 1 else -1.0
+        if up < 0 and dn < 0:
+            break
+        if up >= dn:
+            top += 1; inside += up
+        else:
+            bottom -= 1; inside += dn
+    return lo + (top + 1) * step, lo + bottom * step, lo + (poc + 0.5) * step
+
+
+def check_value_area(exe: Path, workdir: Path, cases: int = 5000) -> int:
+    rng = np.random.default_rng(2718)
+    parts, expect = [struct.pack("<ii", 6, cases)], []
+    for k in range(cases):
+        n = int(rng.choice([1, 3, 24, 96, 120]))
+        pct = float(rng.choice([70.0, 50.0, 100.0, 5.0]))
+        tick = float(rng.choice([0.01, 0.5]))
+        c = 100 + np.cumsum(rng.normal(0, 0.4, n))
+        h = np.round((c + rng.exponential(0.3, n)) / tick) * tick
+        l = np.round((c - rng.exponential(0.3, n)) / tick) * tick
+        v = rng.integers(0, 400, n).astype(float)
+        if k % 40 == 0:
+            l = h.copy(); l[:] = h[0]; h = l.copy()                     # no range at all
+        if k % 41 == 0:
+            v[:] = 0
+        parts += [struct.pack("<id", n, pct), h.tobytes(), l.tobytes(), v.tobytes()]
+        expect.append(ref_value_area(h, l, v, pct))
+    out = np.frombuffer(run(exe, workdir, b"".join(parts)), dtype=np.dtype([("ok", "<i4"), ("v", "<f8", 3)]))
+    bad, good = 0, 0
+    for e, g in zip(expect, out):
+        if e is None:
+            bad += int(g["ok"]) != 0
+        else:
+            good += 1
+            bad += int(g["ok"]) != 1 or not np.allclose(g["v"], e, rtol=0, atol=1e-9)
+    print(f"Value area: {cases - bad} of {cases} random cases match the reference ({good} with a value area)")
+    return bad
+
+
+def check_swing_target(exe: Path, workdir: Path, cases: int = 20000) -> int:
+    rng = np.random.default_rng(1618)
+    parts, expect = [struct.pack("<ii", 7, cases)], []
+    found = 0
+    for _ in range(cases):
+        n, swing = int(rng.integers(1, 120)), int(rng.integers(1, 7))
+        dir_ = int(rng.choice([-1, 1]))
+        c = 100 + np.cumsum(rng.normal(0, 0.5, n))
+        h = np.round(c + rng.exponential(0.3, n), 1)
+        l = np.round(c - rng.exponential(0.3, n), 1)
+        min_price = float(np.round(c[0] + dir_ * rng.uniform(0, 3), 1))
+        parts += [struct.pack("<3id", n, dir_, swing, min_price), h.tobytes(), l.tobytes()]
+        want = 0.0
+        series = h if dir_ > 0 else -l
+        for b in range(swing, n - swing):
+            if series[b] >= series[b - swing:b + swing + 1].max() and series[b] >= dir_ * min_price:
+                want = float(h[b] if dir_ > 0 else l[b])
+                break
+        found += want != 0.0
+        expect.append(want)
+    out = np.frombuffer(run(exe, workdir, b"".join(parts)), dtype="<f8")
+    bad = sum(1 for e, g in zip(expect, out) if e != g)
+    print(f"Next higher high / lower low target: {cases - bad} of {cases} random cases match the reference ({found} with a target)")
+    return bad
+
+
+def ref_new_stop(d, entry, cur, price, be_trig, be_lock, tr_start, tr_dist, cstop, min_dist, step):
+    profit = (price - entry) * d
+    cands = []
+    if be_trig > 0 and profit >= be_trig:
+        cands.append(entry + d * be_lock)
+    if tr_dist > 0 and profit >= tr_start:
+        cands.append(price - d * tr_dist)
+    if cstop > 0:
+        cands.append(cstop)
+    cands = [c for c in cands if (price - c) * d >= min_dist]
+    if not cands:
+        return 0.0
+    best = max(cands) if d > 0 else min(cands)
+    if cur > 0 and (best - cur) * d < step:
+        return 0.0
+    return best
+
+
+def check_stops(exe: Path, workdir: Path, cases: int = 100000) -> int:
+    rng = np.random.default_rng(4242)
+    parts, expect = [struct.pack("<ii", 8, cases)], []
+    moved = 0
+    for _ in range(cases):
+        mode, d = int(rng.integers(0, 3)), int(rng.choice([-1, 1]))
+        entry = float(np.round(100 + rng.normal(0, 2), 2))
+        line = entry + rng.normal(0, 0.5)
+        atr_dist, pips_dist = float(rng.uniform(0.1, 2)), float(rng.uniform(0.1, 2))
+        c_high, c_low = entry + abs(rng.normal(0, 1)), entry - abs(rng.normal(0, 1))
+        step = float(rng.choice([0.0, 0.01, 0.2]))                       # doubles as the candle-stop buffer
+        price = float(np.round(entry + rng.normal(0.3 * d, 1.5), 2))
+        cur = float(rng.choice([0.0, np.round(entry - d * rng.uniform(-1, 2), 2)]))
+        be_trig, be_lock = float(rng.choice([0.0, 0.5, 1.0])), float(rng.choice([0.0, 0.1]))
+        tr_start, tr_dist = float(rng.choice([0.0, 0.5, 1.5])), float(rng.choice([0.0, 0.4, 1.0]))
+        cstop = float(rng.choice([0.0, np.round(price - d * rng.uniform(-0.5, 2), 2)]))
+        min_dist = float(rng.choice([0.01, 0.3]))
+        parts.append(struct.pack("<2i15d", mode, d, entry, line, atr_dist, pips_dist, c_high, c_low, step,
+                                 cur, price, be_trig, be_lock, tr_start, tr_dist, cstop, min_dist))
+        stop = [line - d * atr_dist, entry - d * pips_dist, (c_low - step) if d > 0 else (c_high + step)][mode]
+        ns = ref_new_stop(d, entry, cur, price, be_trig, be_lock, tr_start, tr_dist, cstop, min_dist, step)
+        moved += ns != 0.0
+        expect.append((stop, ns))
+    out = np.frombuffer(run(exe, workdir, b"".join(parts)), dtype="<f8").reshape(-1, 2)
+    bad = sum(1 for e, g in zip(expect, out) if abs(e[0] - g[0]) > 1e-9 or abs(e[1] - g[1]) > 1e-9)
+    print(f"Stop placement, break-even and trailing: {cases - bad} of {cases} random cases match the reference "
+          f"({moved} where the stop is moved)")
+    return bad
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as d:
         workdir = Path(d)
         exe = build(workdir)
         bad = (check_lines(exe, workdir) + check_signal(exe, workdir) + check_atr(exe, workdir)
-               + check_divergence(exe, workdir))
+               + check_divergence(exe, workdir) + check_volume_filters(exe, workdir)
+               + check_value_area(exe, workdir) + check_swing_target(exe, workdir) + check_stops(exe, workdir))
     print("PASS" if bad == 0 else f"FAIL: {bad} mismatches")
     return 0 if bad == 0 else 1
 

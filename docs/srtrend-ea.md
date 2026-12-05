@@ -1,7 +1,7 @@
-# SRTrend_EA — trades the SRTrend indicator's lines on H4 / D1 / W1
+# SRTrend_EA — trades the SRTrend indicator's lines
 
-`MQL5/Experts/SRTrend_EA.mq5`. A separate EA, not related to LineTouchEA. One file; it
-needs no indicator on the chart because it calculates the same lines itself.
+`MQL5/Experts/SRTrend_EA.mq5`, version 1.20. A separate EA, not related to LineTouchEA.
+One file; it needs no indicator on the chart because it calculates the same lines itself.
 
 > **New and untested.** It has never been compiled or run in MetaTrader, and nothing shows
 > that it makes money. Earlier tests of similar "bounce at a line" rules in this repository
@@ -10,9 +10,8 @@ needs no indicator on the chart because it calculates the same lines itself.
 ## What it does
 
 It calculates the lines of `SRTrend_MT5_v2` (same ZigZag, same support/resistance lines,
-same pair of trend lines per timeframe) on H4, D1, W1 and optionally MN1. Once per closed
-candle (H4 by default) it checks that candle against the lines that were already there
-when the candle opened:
+same pair of trend lines per timeframe). Once per closed signal candle (H4 by default) it
+checks that candle against the lines that were already there when the candle opened:
 
 | Event | Trade | Switch |
 |---|---|---|
@@ -22,62 +21,56 @@ when the candle opened:
 | Candle reaches a support/resistance line and closes back off it | BUY at support, SELL at resistance | `InpTouchSR` |
 | Candle closes through a support/resistance line | with the break | `InpSRBreak` (off by default) |
 
-The stop goes 1 ATR beyond the line, the target is 2 times the risk.
+## Timeframes
 
-## RSI divergence filter (v1.10)
+Every timeframe M5, M15, H1, H4, D1, W1, MN1 has three inputs:
 
-By default a **touch** is traded only when the RSI (14) disagrees with price on the signal
-candles:
+- `Inp<TF>_SR` on/off and `Inp<TF>_Lines` (1 to 8): its support/resistance lines;
+- `Inp<TF>_Trend` on/off: its trend lines.
 
-- **Sell at a line**: the highest high of the last 5 candles is the highest price all the
-  way back to an earlier swing high (up to 60 candles back), but the RSI peaked at least
-  2 points higher at that earlier swing. Price higher, RSI lower.
-- **Buy at a line**: the mirror image. Price lower, RSI higher.
+Defaults: H4, D1 and W1 on with 2 lines each and trend lines on; the rest off.
+`InpSignalTF` is the candle size that decides a break or a touch.
+`InpMaxPositions` is the most trades open at the same time.
 
-`InpDivFilter` chooses what needs divergence: nothing, touch trades (default), or every
-trade including breaks. A traded divergence is marked on the chart with a thick line over
-the two highs (orange-red) or under the two lows (lime). Signals that were refused for
-lack of divergence are written to the Experts log.
+## Filters (each has its own switch)
 
-The RSI is measured on the signal candles. To trade divergences you see on a daily chart,
-set `InpSignalTF` to D1.
-
-## Inputs
-
-| Input | Default | Meaning |
+| Filter | Rule | Main inputs |
 |---|---|---|
-| `InpH4_Lines`, `InpD1_Lines`, `InpW1_Lines`, `InpMN1_Lines` | 2, 2, 2, 0 | How many support/resistance lines of each timeframe (0 = none, max 8) |
-| `InpH4_Trend`, `InpD1_Trend`, `InpW1_Trend`, `InpMN1_Trend` | on, on, on, off | Which timeframes' trend lines are traded |
-| `InpSignalTF` | H4 | The candles that decide a break or a touch |
-| `InpTrendBreak`, `InpSRBreak`, `InpTouchSR`, `InpTouchTrend` | on, off, on, on | What is traded |
-| `InpSides` | both | Buy only / sell only / both |
-| `InpZoneATR` | 0.15 | Touch: how close price must come to the line, in ATR |
-| `InpBreakATR` | 0.10 | Break: how far beyond the line the candle must close, in ATR |
-| `InpCooldownBars` | 5 | Candles a line is left alone after it gave a trade |
-| `InpDivFilter` | touch trades | Which trades need RSI divergence: off / touch trades / all trades |
-| `InpRSIPeriod` | 14 | RSI period |
-| `InpDivRecentBars` | 5 | The new high or low must be within this many last candles |
-| `InpDivLookback` | 60 | How many candles back the earlier swing may be |
-| `InpDivSwing` | 3 | The earlier swing is the highest / lowest of this many candles each side |
-| `InpDivMinRSI` | 2.0 | Smallest RSI difference that counts |
-| `InpStopATR` / `InpTargetR` | 1.0 / 2.0 | Stop beyond the line (ATR) / target (times the risk) |
-| `InpMaxRiskATR` | 3.0 | Skip the trade when the stop would be further away than this |
-| `InpMaxHoldBars` | 0 | Close after this many signal candles (0 = off) |
-| `InpLotMode`, `InpRiskPercent`, `InpFixedLots` | risk 0.5% | Lot size |
-| `InpMaxPositions` | 2 | Most trades open at once |
-| `InpDailyLossPercent` | 2 | No new trades after losing this much in a day |
-| `InpTradingOn` | true | false = signals are logged and drawn, no orders |
+| RSI divergence | Sell: price at a new high, RSI lower than at an earlier swing high. Buy: the mirror image. Applies to touch trades, all trades, or is off. | `InpDivFilter`, `InpRSI_TF`, `InpRSIPeriod` |
+| OBV | Buy only when on-balance volume is above its average, sell only when below. | `InpOBV_On`, `InpOBV_TF`, `InpOBV_MAPeriod` |
+| USDX | Dollar "up" = USDX closed above its average. Dollar up: only buys on USDxxx, only sells on xxxUSD (and gold). Dollar down: the opposite. Does nothing on symbols without USD. | `InpUSDX_On`, `InpUSDX_Symbol`, `InpUSDX_TF`, `InpUSDX_MAPeriod` |
+| Value area | The previous day's (or week's) volume profile from tick volume: POC and the area holding 70% of the volume. Touch trades: buy only below the POC, sell only above. Break trades: buy only above, sell only below. | `InpVA_Filter`, `InpVA_Period`, `InpVA_Percent` |
+
+`InpRSI_TF` and `InpOBV_TF` set to "current" mean "same as the signal candles".
+`InpVA_Lines` additionally trades value area high and low like support/resistance lines.
+A signal refused by a filter is written to the Experts log with the reason.
+
+## Stop loss, take profit, break-even, trailing
+
+| Input | Choices |
+|---|---|
+| `InpStopMode` | Beyond the line by `InpStopATR` x ATR (default) / `InpStopPips` from the entry / just beyond the signal candle's high or low (+ `InpStopBufferPips`) |
+| `InpTargetMode` | None / `InpTargetR` x risk (default) / `InpTargetPips` / the next higher high (buy) or lower low (sell) of the signal candles |
+| `InpBE_On` | After `InpBE_TriggerPips` of profit the stop goes to entry + `InpBE_LockPips` |
+| `InpTrailMode` | Off / follow the price at `InpTrailDistancePips` once `InpTrailStartPips` in profit / behind the low or high of the last `InpTrailCandles` signal candles |
+| `InpMaxHoldBars` | Close after this many signal candles (0 = off) |
+
+`InpPipPoints` is the number of points in one pip (10 on 5- and 3-digit symbols).
+`InpMaxRiskATR` skips a trade whose stop would be too far away (0 = off).
+With the "next high / low" target, a swing closer than `InpTargetMinR` x risk is passed
+over; if none is found the `InpTargetR` target is used.
 
 ## Install and check
 
 1. Copy `SRTrend_EA.mq5` to `MQL5\Experts`, open it in MetaEditor, press F7.
-2. Put it on a chart (any timeframe; H4 is convenient) of a **hedging** account.
+2. Put it on a chart of a **hedging** account.
 3. Put `SRTrend_MT5_v2` on the same chart. The EA's lines are named `SRT_...` (dotted
    horizontal lines, dashed trend lines). With the same line counts they should lie on the
    indicator's lines.
 4. Strategy Tester: model "Every tick" or "1 minute OHLC". The tester loads history only
    from 1 January of the year before the start date, so weekly lines in a test can differ
-   from the live chart; start with H4 and D1 only if they do.
+   from the live chart. The USDX filter needs the tester to load the dollar-index symbol
+   too, which it does by itself.
 
 ## Known limits
 
@@ -85,7 +78,9 @@ set `InpSignalTF` to D1.
   MetaTrader draws the same two anchors slightly differently, so a break can be a few
   points away from where the drawn line appears.
 - One candle that gives a buy and a sell signal at the same time is skipped.
-- Tested here: the line calculation against a port of the indicator, the RSI and the
-  divergence test against Python references
+- The value area uses tick volume (forex has no real volume) in 120 price rows.
+- Every filter that is switched on must agree, so several filters together leave few trades.
+- Tested here: all the arithmetic (lines, RSI, divergence, OBV, value area, targets, stop,
+  break-even, trailing) against Python references
   (`python3 tools/ea_core_test/run_srtrend_ea.py`) and the syntax. Not tested: everything
-  that needs MetaTrader.
+  that needs MetaTrader - reading bars, the dollar-index symbol, sending and changing orders.
