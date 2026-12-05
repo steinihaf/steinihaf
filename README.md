@@ -160,7 +160,15 @@ clean state.
   level, take-profit at the next level.
 * `LineTouchEA_XAUUSD_H1_builtin.set` — the same trading rules with self-contained levels.
 
-`python3 tools/gen_presets.py` rebuilds both files from the EA's input list after you
+* `LineTouchEA_swing_bounce_chart_lines.set` / `LineTouchEA_swing_breakout_chart_lines.set` —
+  for H4, D1 or W1 charts on any symbol: trade the lines on the chart on closed candles.
+  *Bounce*: a candle touches a level and closes back off it. *Breakout*: a candle closes
+  beyond a level or trend line. All distances follow the ATR of the chart timeframe. The two
+  use different magic numbers, so both can run on two charts of the same symbol.
+* `LineTouchEA_swing_bounce_builtin.set` / `LineTouchEA_swing_breakout_builtin.set` — the
+  same rules with self-contained levels, for the Strategy Tester. Untested so far.
+
+`python3 tools/gen_presets.py` rebuilds all of them from the EA's input list after you
 change the inputs.
 
 ## Notes and limits
