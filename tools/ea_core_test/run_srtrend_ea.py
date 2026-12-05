@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Execute the arithmetic core of MQL5/Experts/SRTrend_EA.mq5 and compare it with Python.
+
+Same idea as run.py: the EA keeps its arithmetic between "CORE BEGIN" and "CORE END" in a
+subset of MQL5 that is also valid C++. This script compiles exactly that block and checks:
+
+  1. ZigZag, support/resistance lines and the trend-line anchors against the Python port of
+     the SRTrend_MT5_v2 indicator (scanner/goldscalp/srtrend.py) on random bars;
+  2. the line value, the ATR and the break / touch rule against a small Python reference
+     written here from the EA's description.
+
+What it cannot check is the EA's use of the terminal: reading bars of each timeframe,
+placing a trend line in time, sending and closing orders. That needs MetaEditor and the
+Strategy Tester.
+
+    python3 tools/ea_core_test/run_srtrend_ea.py     # exit status 0 = all comparisons passed
+"""
+from __future__ import annotations
+
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+EA = ROOT / "MQL5" / "Experts" / "SRTrend_EA.mq5"
+sys.path.insert(0, str(ROOT / "scanner"))
+
+MAIN = r"""
+#include <cstdio>
+#include <cstdint>
+#include <vector>
+%s
+static std::vector<double> rd(FILE *f, int n) { std::vector<double> v(n > 0 ? n : 1); if(n > 0 && fread(v.data(), 8, n, f) != (size_t)n) return v; return v; }
+int main(int argc, char **argv)
+  {
+   FILE *f = fopen(argv[1], "rb"), *o = fopen(argv[2], "wb");
+   int32_t mode = 0, n = 0;
+   if(fread(&mode, 4, 1, f) != 1 || fread(&n, 4, 1, f) != 1) return 2;
+   static double zz[SRT_ZBUF];
+   for(int k = 0; k < n; k++)
+     {
+      if(mode == 1)
+        {
+         int32_t hdr[4]; double dev;
+         if(fread(hdr, 4, 4, f) != 4 || fread(&dev, 8, 1, f) != 1) return 2;
+         std::vector<double> hi = rd(f, hdr[0]), lo = rd(f, hdr[0]);
+         SRT_ZigZag(hi.data(), lo.data(), hdr[0], hdr[1], dev, hdr[2], zz);
+         double prices[SRT_MAXLINES];
+         int32_t c = SRT_SRLines(zz, hdr[3], prices);
+         int a[4]; double p[4];
+         int32_t res = SRT_TrendPair(zz, a[0], p[0], a[1], p[1], a[2], p[2], a[3], p[3]);
+         int32_t a32[4] = {a[0], a[1], a[2], a[3]};
+         fwrite(&c, 4, 1, o); fwrite(prices, 8, c, o); fwrite(zz, 8, SRT_ZBUF, o);
+         fwrite(&res, 4, 1, o); fwrite(a32, 4, 4, o); fwrite(p, 8, 4, o);
+        }
+      else if(mode == 2)
+        {
+         double v[12]; int32_t sw[2];
+         if(fread(v, 8, 12, f) != 12 || fread(sw, 4, 2, f) != 2) return 2;
+         int32_t s = SRT_LineSignal(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], sw[0] != 0, sw[1] != 0);
+         double lv = SRT_LineValue(v[0], 30.0 + v[10], v[1], v[10], v[11]);
+         fwrite(&s, 4, 1, o); fwrite(&lv, 8, 1, o);
+        }
+      else
+        {
+         int32_t hdr[3];
+         if(fread(hdr, 4, 3, f) != 3) return 2;
+         std::vector<double> h = rd(f, hdr[0]), l = rd(f, hdr[0]), c = rd(f, hdr[0]);
+         double atr = SRT_ATR(h.data(), l.data(), c.data(), hdr[1], hdr[2]);
+         fwrite(&atr, 8, 1, o);
+        }
+     }
+   fclose(o);
+   return 0;
+  }
+"""
+
+
+def build(workdir: Path) -> Path:
+    text = EA.read_text(encoding="utf-8")
+    core = text[text.index("//--- CORE BEGIN"):text.index("//--- CORE END")]
+    core = re.sub(r"(const\s+)?(double|int)\s*&\s*(\w+)\[\]", lambda m: f"{m.group(1) or ''}{m.group(2)} *{m.group(3)}", core)
+    src = workdir / "core.cpp"
+    src.write_text(MAIN % core)
+    exe = workdir / "core"
+    subprocess.run(["g++", "-std=c++17", "-O2", "-Wall", "-Wno-unused-result", "-o", str(exe), str(src)], check=True)
+    return exe
+
+
+def run(exe: Path, workdir: Path, payload: bytes) -> bytes:
+    (workdir / "in.bin").write_bytes(payload)
+    subprocess.run([str(exe), str(workdir / "in.bin"), str(workdir / "out.bin")], check=True)
+    return (workdir / "out.bin").read_bytes()
+
+
+def check_lines(exe: Path, workdir: Path, cases: int = 600) -> int:
+    from goldscalp.srtrend import ZBUF, ZigZag, sr_lines, trend_pair
+    rng = np.random.default_rng(1207)
+    parts, expect = [struct.pack("<ii", 1, cases)], []
+    zz = ZigZag()
+    with_dn = with_up = 0
+    for k in range(cases):
+        n = int(rng.choice([5, 14, 40, 120, 300, 1500, 1996, 2003, 2040, 2600]))
+        depth, dev, back = [(12, 0.06, 3), (9, 0.0, 3), (5, 0.3, 2)][k % 3]
+        max_lines = [2, 8, 1, 4][k % 4]
+        step = [1.0, 0.2, 3.0][(k // 3) % 3]
+        tick = [0.01, 0.5][(k // 9) % 2]                   # coarse prices give equal highs / lows
+        c = 3000 + np.cumsum(rng.normal(0, step, n))
+        o = np.concatenate(([c[0]], c[:-1]))
+        hi = (np.round((np.maximum(o, c) + rng.exponential(0.4 * step, n)) / tick) * tick)[::-1].copy()
+        lo = (np.round((np.minimum(o, c) - rng.exponential(0.4 * step, n)) / tick) * tick)[::-1].copy()
+        parts += [struct.pack("<iiiid", n, depth, back, max_lines, dev), hi.tobytes(), lo.tobytes()]
+        z = zz.run(hi, lo, depth, dev, back).copy()
+        dn, up = trend_pair(z)
+        with_dn += dn is not None
+        with_up += up is not None
+        expect.append((z, [p for _, p in sr_lines(z, max_lines)], dn, up))
+    out = run(exe, workdir, b"".join(parts))
+    pos, bad = 0, 0
+    for z, lines, dn, up in expect:
+        (cnt,) = struct.unpack_from("<i", out, pos); pos += 4
+        got = np.frombuffer(out, dtype="<f8", count=cnt, offset=pos); pos += 8 * cnt
+        got_zz = np.frombuffer(out, dtype="<f8", count=ZBUF, offset=pos); pos += 8 * ZBUF
+        res, a0, a1, a2, a3 = struct.unpack_from("<5i", out, pos); pos += 20
+        p = struct.unpack_from("<4d", out, pos); pos += 32
+        ok = cnt == len(lines) and got.tolist() == lines and np.array_equal(got_zz, z)
+        ok = ok and bool(res & 1) == (dn is not None) and bool(res & 2) == (up is not None)
+        if ok and dn is not None:
+            ok = ((a0, p[0]), (a1, p[1])) == dn
+        if ok and up is not None:
+            ok = ((a2, p[2]), (a3, p[3])) == up
+        bad += not ok
+    print(f"ZigZag, S/R lines and trend-line anchors: {cases - bad} of {cases} random cases identical to the "
+          f"Python port of the indicator ({with_dn} with a falling line, {with_up} with a rising line)")
+    return bad
+
+
+def ref_signal(lp, ln, ph, pl, pc, h, l, c, zone, buf, touch, brk) -> int:
+    """The rule as the EA's header describes it, written independently of the MQL5 code."""
+    if pc > lp:                                            # price was above: the line is support
+        if c < ln - buf:
+            return -2 if brk else 0
+        return 1 if (touch and l <= ln + zone and c > ln and pl > lp + zone) else 0
+    if pc < lp:                                            # price was below: the line is resistance
+        if c > ln + buf:
+            return 2 if brk else 0
+        return -1 if (touch and h >= ln - zone and c < ln and ph < lp - zone) else 0
+    return 0
+
+
+def check_signal(exe: Path, workdir: Path, cases: int = 200000) -> int:
+    rng = np.random.default_rng(77)
+    parts, expect = [struct.pack("<ii", 2, cases)], []
+    counts = {-2: 0, -1: 0, 0: 0, 1: 0, 2: 0}
+    for _ in range(cases):
+        lp = 100.0 + rng.normal(0, 0.2)
+        ln = lp + rng.choice([0.0, rng.normal(0, 0.3)])
+        pc = lp + rng.normal(0, 1.0)
+        ph = pc + abs(rng.normal(0, 0.6)); pl = pc - abs(rng.normal(0, 0.6))
+        c = pc + rng.normal(0, 1.0)
+        h = max(c, pc) + abs(rng.normal(0, 0.6)); l = min(c, pc) - abs(rng.normal(0, 0.6))
+        zone, buf = float(rng.choice([0.0, 0.15, 0.4])), float(rng.choice([0.0, 0.1, 0.5]))
+        touch, brk = int(rng.integers(0, 2)), int(rng.integers(0, 2))
+        s_new, pos = float(rng.integers(1, 50)), float(rng.uniform(-20, 0.99))
+        parts.append(struct.pack("<12d2i", lp, ln, ph, pl, pc, h, l, c, zone, buf, s_new, pos, touch, brk))
+        sig = ref_signal(lp, ln, ph, pl, pc, h, l, c, zone, buf, touch, brk)
+        counts[sig] += 1
+        # straight line through (s_new + 30, lp) and (s_new, ln), read at bar position pos
+        expect.append((sig, ln + (ln - lp) / 30.0 * (s_new - pos)))
+    out = np.frombuffer(run(exe, workdir, b"".join(parts)), dtype=np.dtype([("s", "<i4"), ("v", "<f8")]))
+    bad = sum(1 for (sig, val), rec in zip(expect, out)
+              if int(rec["s"]) != sig or abs(float(rec["v"]) - val) > 1e-9)
+    print(f"Break / touch rule and line value: {cases - bad} of {cases} random cases match the reference "
+          f"(breaks down {counts[-2]}, breaks up {counts[2]}, touch-buys {counts[1]}, touch-sells {counts[-1]})")
+    return bad
+
+
+def check_atr(exe: Path, workdir: Path, cases: int = 2000) -> int:
+    rng = np.random.default_rng(5)
+    parts, expect = [struct.pack("<ii", 3, cases)], []
+    for _ in range(cases):
+        n, first = int(rng.integers(2, 30)), int(rng.integers(0, 3))
+        size = first + n + 1
+        c = 100 + np.cumsum(rng.normal(0, 1.0, size))
+        h = c + rng.exponential(0.5, size); l = c - rng.exponential(0.5, size)
+        parts += [struct.pack("<3i", size, first, n), h.tobytes(), l.tobytes(), c.tobytes()]
+        tr = [max(h[i] - l[i], h[i] - c[i + 1], c[i + 1] - l[i]) for i in range(first, first + n)]
+        expect.append(sum(tr) / n)
+    out = np.frombuffer(run(exe, workdir, b"".join(parts)), dtype="<f8")
+    bad = sum(1 for e, g in zip(expect, out) if abs(e - g) > 1e-9)
+    print(f"ATR: {cases - bad} of {cases} random cases match")
+    return bad
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as d:
+        workdir = Path(d)
+        exe = build(workdir)
+        bad = check_lines(exe, workdir) + check_signal(exe, workdir) + check_atr(exe, workdir)
+    print("PASS" if bad == 0 else f"FAIL: {bad} mismatches")
+    return 0 if bad == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
