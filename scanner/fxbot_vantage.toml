@@ -4,7 +4,7 @@
 # terminal: the full path of Vantage's terminal64.exe. To find it, right-click the Vantage
 # MetaTrader 5 shortcut on the desktop, choose Properties and copy the "Target" box.
 # Keep the single quotes; they let the backslashes through.
-terminal = 'C:\Program Files\Vantage International MT5\terminal64.exe'
+terminal = 'C:\Program Files\Vantage Markets MT5 Terminal\terminal64.exe'
 
 # A separate memory folder and order tag, so this bot never mixes with the IC Markets one.
 state_dir = "bot_state_vantage"
