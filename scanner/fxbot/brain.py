@@ -50,9 +50,12 @@ def find_api_key(env=None, key_file: Path = KEY_FILE) -> tuple[str, str]:
     if not key:
         return "", (f"no Claude API key found - save it in {key_file} "
                     "(one line, nothing else) or set ANTHROPIC_API_KEY")
-    if not key.startswith("sk-ant-api") or len(key) < 60 or "..." in key or " " in key:
+    # Key prefixes differ by key type (sk-ant-api03-, sk-ant-usr-, ...), so only the shape is
+    # checked here: placeholders and the shortened labels from the Console's key list fail.
+    if not key.startswith("sk-ant-") or len(key) < 60 or "..." in key or any(c.isspace() for c in key):
         return "", (f"the value in {where} is not a Claude API key - a real one starts with "
-                    f"sk-ant-api03- and is about 100 characters long (this one has {len(key)})")
+                    f"sk-ant- and is about 100 characters long with no spaces "
+                    f"(this one has {len(key)} and starts with {key[:7]!r})")
     return key, ""
 
 

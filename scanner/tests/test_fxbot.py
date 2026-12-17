@@ -333,5 +333,8 @@ def test_find_api_key_reads_the_file_and_rejects_placeholders(tmp_path):
     assert find_api_key({"ANTHROPIC_API_KEY": good}, f) == (good, "")
     assert "not a Claude API key" in find_api_key({"ANTHROPIC_API_KEY": "paste-the-key-here"}, f)[1]
     assert "not a Claude API key" in find_api_key({"ANTHROPIC_API_KEY": "sk-ant-usr-1EA..._gAA"}, f)[1]
+    usr = "sk-ant-usr-" + "b" * 95
+    assert find_api_key({"ANTHROPIC_API_KEY": usr}, f) == (usr, "")       # other key types pass
+    assert find_api_key({"ANTHROPIC_API_KEY": good[:40] + " " + good[40:]}, f)[0] == ""
     f.write_text(' "' + good + '"\n', encoding="utf-8")
     assert find_api_key({"ANTHROPIC_API_KEY": "paste-the-key-here"}, f) == (good, "")   # the file wins
