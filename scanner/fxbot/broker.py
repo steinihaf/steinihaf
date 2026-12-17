@@ -82,14 +82,17 @@ class MT5Broker:
     Only positions carrying this bot's magic number are ever read, changed or closed.
     """
 
-    def __init__(self, magic: int, suffix: str = ""):
+    def __init__(self, magic: int, suffix: str = "", terminal: str = ""):
         import MetaTrader5 as mt5   # imported here: the package exists on Windows only
         self.mt5 = mt5
         self.magic = magic
         self.suffix = suffix
         self._names: dict[str, str] = {}
-        if not mt5.initialize():
-            raise ConnectionError(f"MetaTrader 5 is not reachable: {mt5.last_error()}")
+        # With several terminals installed (one per broker), `terminal` says which one.
+        ok = mt5.initialize(path=terminal) if terminal else mt5.initialize()
+        if not ok:
+            where = f" at {terminal}" if terminal else ""
+            raise ConnectionError(f"MetaTrader 5{where} is not reachable: {mt5.last_error()}")
         self.provider = _MT5Provider(self)
 
     # -- names -----------------------------------------------------------------------------

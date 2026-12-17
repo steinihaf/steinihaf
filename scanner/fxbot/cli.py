@@ -13,7 +13,7 @@ from .engine import Engine
 
 def _connect(cfg: Config):
     from .broker import MT5Broker
-    return MT5Broker(cfg.magic, cfg.symbol_suffix)
+    return MT5Broker(cfg.magic, cfg.symbol_suffix, cfg.terminal)
 
 
 def _stamp() -> str:

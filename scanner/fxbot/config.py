@@ -26,6 +26,8 @@ class Config:
     entry_delay_minutes: int = 75           # wait after the daily close (rollover spreads)
     manage_every_hours: float = 4.0
     symbol_suffix: str = ""                 # e.g. ".m" if your broker names pairs EURUSD.m
+    terminal: str = ""                      # full path of the terminal64.exe to use; empty = the
+                                            # MetaTrader 5 terminal Windows finds first
     symbols: str = ""                       # comma list to restrict the universe; empty = all 29
     state_dir: str = "bot_state"
 

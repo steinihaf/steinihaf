@@ -67,6 +67,22 @@ rollover.
 If your broker adds a suffix to symbol names (for example `EURUSD.m`), `check` usually
 finds it; otherwise create `scanner/fxbot.toml` with `symbol_suffix = ".m"`.
 
+### A second broker (for example Vantage)
+
+With more than one MetaTrader 5 terminal installed, tell the bot which one to use. Copy
+`fxbot_vantage.toml`, put the full path of that broker's `terminal64.exe` in `terminal`
+(right-click the terminal's desktop shortcut, Properties, "Target"), and add
+`--config fxbot_vantage.toml` to every command:
+
+```
+py -3.14 -m fxbot check --config fxbot_vantage.toml
+py -3.14 -m fxbot once --dry-run --config fxbot_vantage.toml
+py -3.14 -m fxbot run --config fxbot_vantage.toml
+```
+
+The file gives that bot its own `state_dir` and `magic`, so two bots on two brokers never
+touch each other's trades. Each one needs its own Command Prompt window left open.
+
 ## Watching and stopping it
 
 * Every cycle is appended to `scanner/bot_state/journal.jsonl`: what the scanner found,
