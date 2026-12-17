@@ -308,7 +308,7 @@ def test_brain_returns_parsed_decision_and_sends_the_snapshot():
     assert got is want
     kw = client.messages.kwargs
     assert kw["model"] == "claude-opus-5-5" and kw["output_format"] is Decision
-    assert '"balance": 1' in kw["messages"][0]["content"] and "DEMO" in kw["system"]
+    assert '"balance": 1' in kw["messages"][0]["content"] and "swing-trading" in kw["system"]
 
 
 @pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
