@@ -43,8 +43,9 @@ class RiskManager:
     # -- account-level gates -------------------------------------------------------------
     def trading_allowed(self, account: Account, start_equity: float, loss_today: float,
                         halted: bool, stop_file: bool) -> Verdict:
-        if not account.is_demo:
-            return Verdict(False, "not a demo account - this bot only trades demo accounts")
+        if not self.cfg.may_trade(account.login, account.is_demo):
+            return Verdict(False, "not a demo account - this bot only trades demo accounts "
+                                  "(or the one real account named in live_account)")
         if stop_file:
             return Verdict(False, "STOP file present")
         if halted:
@@ -97,7 +98,11 @@ class RiskManager:
             return Verdict(False, "could not price the stop distance for this symbol")
         steps = math.floor(risk_money / loss_per_lot / quote.lot_step + 1e-9)
         volume = round(steps * quote.lot_step, 8)
+        cap_money = min(account.balance * cfg.max_risk_per_trade_pct / 100, budget)
+        if volume < quote.min_lot and cfg.small_account and quote.min_lot * loss_per_lot <= cap_money:
+            volume = quote.min_lot
         if volume < quote.min_lot:
+            risk_money = cap_money if cfg.small_account else risk_money
             return Verdict(False, f"the smallest lot would risk more than the allowed "
                                   f"{risk_money:.2f} {account.currency}")
         volume = min(volume, quote.max_lot)

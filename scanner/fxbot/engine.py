@@ -64,8 +64,8 @@ class Engine:
             state = {"login": account.login, "start_equity": account.equity, "halted": False}
         gate = self.risk.trading_allowed(account, state["start_equity"], b.realized_loss_today(),
                                          state.get("halted", False), (self.dir / "STOP").exists())
-        if not account.is_demo:
-            # Never ask Claude, never touch anything, on a non-demo account.
+        if not cfg.may_trade(account.login, account.is_demo):
+            # Never ask Claude, never touch anything, on an account the owner has not allowed.
             entry = {"time": now, "kind": kind, "skipped": gate.reason}
             self.journal(entry)
             self.log(f"REFUSED: {gate.reason}")

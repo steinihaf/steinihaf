@@ -83,6 +83,18 @@ py -3.14 -m fxbot run --config fxbot_vantage.toml
 The file gives that bot its own `state_dir` and `magic`, so two bots on two brokers never
 touch each other's trades. Each one needs its own Command Prompt window left open.
 
+### A real account (off unless you switch it on)
+
+The bot refuses every non-demo account, except the single account whose number is written
+in `live_account` in the settings file. Nothing in this repository has shown the bot to be
+profitable, so treat money in that account as money you may lose.
+
+For a very small account, `small_account = true` lets it trade the smallest lot when that
+lot's loss at the stop still fits `max_risk_per_trade_pct`; trades that do not fit are
+refused. `fxbot_vantage.toml` carries limits meant for about 100 USD: one trade at a time,
+at most 5% lost per trade, no new trades after a 5% losing day, and a permanent stop 20%
+below the starting equity.
+
 ## Watching and stopping it
 
 * Every cycle is appended to `scanner/bot_state/journal.jsonl`: what the scanner found,

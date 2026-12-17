@@ -30,6 +30,12 @@ class Config:
                                             # MetaTrader 5 terminal Windows finds first
     symbols: str = ""                       # comma list to restrict the universe; empty = all 29
     state_dir: str = "bot_state"
+    small_account: bool = False             # trade the smallest lot when the chosen risk is too
+                                            # small for it, as long as that lot still fits
+                                            # max_risk_per_trade_pct and the open-risk budget
+    # --- real money: off unless the owner names the one account it may trade ---
+    live_account: int = 0                   # 0 = demo accounts only. A real account's number
+                                            # here lets the bot trade THAT account and no other.
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Config":
@@ -45,9 +51,17 @@ class Config:
         cfg.validate()
         return cfg
 
+    def may_trade(self, login: int, is_demo: bool) -> bool:
+        """Demo accounts always; a real account only when it is the one named in live_account."""
+        return is_demo or (self.live_account != 0 and int(login) == self.live_account)
+
     def validate(self) -> None:
-        if not 0 < self.max_risk_per_trade_pct <= 2:
-            raise ValueError("max_risk_per_trade_pct must be between 0 and 2")
+        if not 0 < self.max_risk_per_trade_pct <= 5:
+            raise ValueError("max_risk_per_trade_pct must be between 0 and 5")
+        if self.max_total_risk_pct < self.max_risk_per_trade_pct:
+            raise ValueError("max_total_risk_pct must be at least max_risk_per_trade_pct")
+        if not 0 < self.max_drawdown_pct <= 50:
+            raise ValueError("max_drawdown_pct must be between 0 and 50")
         if not 0 < self.max_total_risk_pct <= 10:
             raise ValueError("max_total_risk_pct must be between 0 and 10")
         if self.max_positions < 1 or self.max_per_currency < 1:

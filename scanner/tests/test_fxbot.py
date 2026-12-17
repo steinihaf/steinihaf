@@ -67,6 +67,50 @@ def test_refuses_non_demo_account_without_calling_claude(csv_dir, tmp_path):
     assert brain.calls == [] and broker.positions() == []
 
 
+def test_real_account_trades_only_when_named_in_live_account(csv_dir, tmp_path):
+    # another account's number: still refused
+    eng, broker, brain = engine(csv_dir, tmp_path / "a", lambda s: pytest.fail("must not be called"),
+                                demo=False, live_account=999_999_999)
+    assert broker.account().login != 999_999_999
+    assert "not a demo account" in eng.cycle("daily")["skipped"]
+    assert broker.positions() == []
+    # this account's own number: allowed
+    eng, broker, brain = engine(csv_dir, tmp_path / "b", None, demo=False)
+    eng.cfg.live_account = broker.account().login
+    eng.brain = ScriptedBrain(decide_open(broker))
+    eng.cycle("daily")
+    assert len(broker.positions()) == 1
+
+
+def test_small_account_rejects_trades_the_smallest_lot_cannot_fit(csv_dir, tmp_path):
+    eng, broker, brain = engine(csv_dir, tmp_path, None, balance=100.0, max_risk_per_trade_pct=3.0,
+                                max_total_risk_pct=6.0)
+    eng.brain = ScriptedBrain(decide_open(broker, atr_mult=3.0, risk=3.0))
+    entry = eng.cycle("daily")
+    assert broker.positions() == []
+    assert "smallest lot" in str(entry)
+
+
+def test_small_account_option_takes_the_smallest_lot_only_inside_the_cap(csv_dir, tmp_path):
+    kw = dict(balance=100.0, max_risk_per_trade_pct=5.0, max_total_risk_pct=10.0, small_account=True)
+    eng, broker, brain = engine(csv_dir, tmp_path / "a", None, **kw)
+    trade = long_trade(broker, atr_mult=0.6, risk=0.5)
+    q = broker.quote("EURUSD")
+    one_lot_loss = broker.loss_per_lot("EURUSD", 1, q.ask, trade.stop) * q.min_lot
+    eng.brain = ScriptedBrain(lambda s: Decision(market_view="t", opens=[trade], closes=[], stop_moves=[]))
+    eng.cycle("daily")
+    assert (len(broker.positions()) == 1) == (one_lot_loss <= 5.0)
+    if broker.positions():
+        assert broker.positions()[0].volume == q.min_lot
+    # a far stop does not fit 5 USD: refused even with the option on
+    eng, broker, brain = engine(csv_dir, tmp_path / "b", None, **kw)
+    eng.brain = ScriptedBrain(decide_open(broker, atr_mult=3.9, risk=0.5))
+    eng.cycle("daily")
+    far = long_trade(broker, atr_mult=3.9)
+    q = broker.quote("EURUSD")
+    assert (broker.positions() == []) == (broker.loss_per_lot("EURUSD", 1, q.ask, far.stop) * q.min_lot > 5.0)
+
+
 def test_opens_a_trade_sized_from_risk(csv_dir, tmp_path):
     eng, broker, brain = engine(csv_dir, tmp_path, None)
     brain.make = decide_open(broker)

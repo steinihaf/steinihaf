@@ -23,8 +23,11 @@ def _stamp() -> str:
 def check(cfg: Config) -> int:
     b = _connect(cfg)
     a = b.account()
-    print(f"account {a.login} on {a.server}: {a.balance:.2f} {a.currency}, "
-          f"{'DEMO' if a.is_demo else 'NOT A DEMO ACCOUNT - the bot will refuse to trade'}")
+    kind = ("DEMO" if a.is_demo else
+            "REAL MONEY - trading is allowed by live_account in the settings file"
+            if cfg.may_trade(a.login, a.is_demo) else
+            "NOT A DEMO ACCOUNT - the bot will refuse to trade")
+    print(f"account {a.login} on {a.server}: {a.balance:.2f} {a.currency}, {kind}")
     eng = Engine(cfg, b, None, dry_run=True)
     missing = []
     for s in eng.symbols:
@@ -36,7 +39,7 @@ def check(cfg: Config) -> int:
             print(f"  {s:7s} -> not available ({exc})")
     print(f"{len(eng.symbols) - len(missing)} of {len(eng.symbols)} symbols available; "
           f"{len(b.positions())} open bot positions")
-    return 0 if a.is_demo else 1
+    return 0 if cfg.may_trade(a.login, a.is_demo) else 1
 
 
 def run_loop(eng: Engine, cfg: Config) -> int:
