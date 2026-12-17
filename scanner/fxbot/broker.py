@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import time
 import pandas as pd
 
 from fxscan.data import COLUMNS, DataError, clean
@@ -104,13 +105,27 @@ class MT5Broker:
         candidates = [symbol + self.suffix, symbol]
         if symbol == "XAUUSD":
             candidates += ["GOLD" + self.suffix, "GOLD"]
-        found = next((c for c in candidates if mt5.symbol_info(c) is not None), None)
-        if found is None:
-            matches = [s.name for s in (mt5.symbols_get(f"{symbol}*") or [])]
-            found = min(matches, key=len) if matches else None
-        if found is None:
+        # Brokers often list the same pair twice (EURUSD and EURUSD+), and only one of the
+        # two is quoted and tradable on a given account. Collect every spelling, then take
+        # the first that trades and has a live price.
+        extra = sorted((s.name for s in (mt5.symbols_get(f"{symbol}*") or [])), key=len)
+        names = [c for c in dict.fromkeys(candidates + extra) if mt5.symbol_info(c) is not None]
+        if not names:
             raise DataError(f"{symbol}: no such symbol at this broker")
-        mt5.symbol_select(found, True)
+        for n in names:
+            mt5.symbol_select(n, True)
+
+        def live(n: str) -> bool:
+            info, tick = mt5.symbol_info(n), mt5.symbol_info_tick(n)
+            return (info is not None and info.trade_mode != mt5.SYMBOL_TRADE_MODE_DISABLED
+                    and tick is not None and tick.bid > 0 and tick.ask > 0)
+
+        found = next((n for n in names if live(n)), None)
+        if found is None and len(names) > 1:
+            time.sleep(1.5)                   # a symbol just added to Market Watch has no price yet
+            found = next((n for n in names if live(n)), None)
+        if found is None:
+            found = names[0]
         self._names[symbol] = found
         return found
 
