@@ -1,12 +1,14 @@
 """The decision step: one Claude call per cycle, returning a validated Decision."""
 from __future__ import annotations
 
+import os
 import json
 
+from pathlib import Path
 from .config import Config
 from .models import Decision
 
-SYSTEM = """You manage a small forex and gold swing-trading book on a DEMO account. \
+SYSTEM = """You manage a small forex and gold swing-trading book on a small account. \
 You are called once after each daily close, and every few hours while trades are open.
 
 Each call gives you a JSON snapshot: the account, the bot's open positions, the setups a \
@@ -34,6 +36,26 @@ current market price, so place stops with that in mind (the setups list a refere
 Keep reasons short and concrete. Say plainly in market_view when you are doing nothing and why."""
 
 
+KEY_FILE = Path(__file__).resolve().parent.parent / "claude_key.txt"
+
+
+def find_api_key(env=None, key_file: Path = KEY_FILE) -> tuple[str, str]:
+    """(key, "") or ("", what is wrong). The key comes from claude_key.txt next to the bot if
+    that file exists, otherwise from the ANTHROPIC_API_KEY environment variable."""
+    env = os.environ if env is None else env
+    if key_file.exists():
+        key, where = key_file.read_text(encoding="utf-8-sig").strip().strip('"\''), key_file.name
+    else:
+        key, where = env.get("ANTHROPIC_API_KEY", "").strip().strip('"\''), "ANTHROPIC_API_KEY"
+    if not key:
+        return "", (f"no Claude API key found - save it in {key_file} "
+                    "(one line, nothing else) or set ANTHROPIC_API_KEY")
+    if not key.startswith("sk-ant-api") or len(key) < 60 or "..." in key or " " in key:
+        return "", (f"the value in {where} is not a Claude API key - a real one starts with "
+                    f"sk-ant-api03- and is about 100 characters long (this one has {len(key)})")
+    return key, ""
+
+
 class Brain:
     def __init__(self, cfg: Config, client=None):
         self.cfg = cfg
@@ -42,7 +64,11 @@ class Brain:
     def decide(self, snapshot: dict) -> Decision:
         import anthropic
         if self._client is None:
-            self._client = anthropic.Anthropic()
+            key, problem = find_api_key()
+            if not key:
+                return Decision.nothing(f"no decision: {problem}")
+            # The key is passed explicitly, so a stray ANTHROPIC_AUTH_TOKEN cannot interfere.
+            self._client = anthropic.Anthropic(api_key=key, auth_token=None)
         try:
             resp = self._client.messages.parse(
                 model=self.cfg.model,

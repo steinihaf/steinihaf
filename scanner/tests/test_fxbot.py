@@ -323,3 +323,15 @@ def test_brain_does_nothing_when_the_api_is_unreachable():
     err = Exception.__new__(anthropic.APIConnectionError)     # built without a real HTTP request
     d = Brain(Config(), _client(error=err)).decide({})
     assert d.opens == [] and "could not reach" in d.market_view
+
+
+def test_find_api_key_reads_the_file_and_rejects_placeholders(tmp_path):
+    from fxbot.brain import find_api_key
+    good = "sk-ant-api03-" + "a" * 90
+    f = tmp_path / "claude_key.txt"
+    assert find_api_key({}, f)[0] == ""                                  # nothing anywhere
+    assert find_api_key({"ANTHROPIC_API_KEY": good}, f) == (good, "")
+    assert "not a Claude API key" in find_api_key({"ANTHROPIC_API_KEY": "paste-the-key-here"}, f)[1]
+    assert "not a Claude API key" in find_api_key({"ANTHROPIC_API_KEY": "sk-ant-usr-1EA..._gAA"}, f)[1]
+    f.write_text(' "' + good + '"\n', encoding="utf-8")
+    assert find_api_key({"ANTHROPIC_API_KEY": "paste-the-key-here"}, f) == (good, "")   # the file wins
