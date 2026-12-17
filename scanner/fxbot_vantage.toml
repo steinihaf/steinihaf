@@ -1,0 +1,22 @@
+# Settings for running fxbot on the Vantage MetaTrader 5 terminal.
+#   py -3.14 -m fxbot check --config fxbot_vantage.toml
+#
+# terminal: the full path of Vantage's terminal64.exe (right-click the Vantage MetaTrader 5
+# shortcut, Properties, "Target"). Keep the single quotes.
+terminal = 'C:\Program Files\Vantage Markets MT5 Terminal\terminal64.exe'
+
+# A separate memory folder and order tag, so this bot never mixes with another one.
+state_dir = "bot_state_vantage"
+magic = 20261122
+
+# REAL MONEY. The bot trades demo accounts only, unless the number of ONE real account is
+# written here. 0 = demo only. Replace 0 with your Vantage account number to allow it.
+live_account = 0
+
+# Limits for a very small account (about 100 USD).
+small_account = true            # use the smallest lot (0.01) when it still fits the limit below
+max_risk_per_trade_pct = 5.0    # one trade may lose at most 5% of the balance (about 5 USD)
+max_total_risk_pct = 5.0        # all open trades together: the same, so one trade at a time
+max_positions = 1
+daily_loss_stop_pct = 5.0       # no new trades on a day that has lost 5%
+max_drawdown_pct = 20.0         # 20% below the starting equity the bot stops for good

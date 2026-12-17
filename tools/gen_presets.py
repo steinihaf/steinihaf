@@ -34,6 +34,34 @@ PRESETS = {
     },
 }
 
+# Swing presets for H4 / D1 / W1 charts on ANY symbol. Every distance that the EA takes as
+# max(points, ATR x fraction) has its points part set to a token value, so the ATR of the
+# chart's own timeframe decides and the preset does not depend on the symbol's price scale.
+SWING = {
+    'InpEntryMode': 'LT_ENTRY_CONFIRM_CLOSE',      # act on a closed candle, not on ticks
+    'InpTouchZonePoints': '10', 'InpMergeDistancePoints': '10', 'InpBreakoutBufferPoints': '10',
+    'InpRearmPoints': '10', 'InpMinEntrySpacingPoints': '10', 'InpSLBufferPoints': '10',
+    'InpMinSLPoints': '10', 'InpMaxSLPoints': '0', 'InpTPLevelBufferPoints': '10', 'InpTPMinPoints': '10',
+    'InpMaxSpreadPoints': '0',                     # the spread-as-%-of-stop filter stays on
+    'InpRolloverSkipMinutes': '0',                 # a D1 / W1 candle closes AT server midnight
+    'InpADXTF': 'PERIOD_CURRENT',
+    'InpTPLowRRAction': 'LT_LOWRR_R_MULTIPLE',     # next level too close: use the 1.5R target instead
+    'InpObjExcludePrefixes': '"B60_"',             # lines drawn by SRBreak60_EA are not levels
+}
+CHART = {}                                         # defaults: read the lines on the chart
+BUILTIN = {'InpObjUseHLines': 'false', 'InpObjUseTrendLines': 'false', 'InpSR_Enable': 'true'}
+for mode, direction, magic in (('bounce', 'LT_DIR_BOUNCE', '20261205'), ('breakout', 'LT_DIR_BREAKOUT', '20261206')):
+    for source, extra, note in (('chart_lines', CHART, 'Levels: every horizontal and trend line on the chart (SRTrend lines, hand-drawn lines).'),
+                                ('builtin', BUILTIN, 'Levels: built-in ZigZag S/R and trend lines of the chart timeframe and above (for the Strategy Tester).')):
+        PRESETS[f'LineTouchEA_swing_{mode}_{source}.set'] = {
+            'comment': [f'LineTouchEA swing preset - {mode} - for H4, D1 or W1 charts on any symbol',
+                        note,
+                        ('Bounce: a candle touches a level and closes back off it -> trade away from the level.' if mode == 'bounce'
+                         else 'Breakout: a candle closes beyond a level -> trade with the break.'),
+                        'Distances follow the ATR of the chart timeframe. Untested: Strategy Tester and demo first.'],
+            'overrides': {**SWING, **extra, 'InpDirectionMode': direction, 'InpMagic': magic},
+        }
+
 src = EA.read_text(encoding='utf-8')
 
 # user enums declared in the EA: name -> {member: value}
