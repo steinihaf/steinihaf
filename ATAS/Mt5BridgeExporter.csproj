@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Builds the ATAS indicator "MT5 Bridge Exporter".
+       Windows:  dotnet build ATAS/Mt5BridgeExporter.csproj -c Release
+       Other folder or OS: add  -p:AtasDir="<folder that holds ATAS.Indicators.dll>"  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>Mt5BridgeExporter</AssemblyName>
+    <RootNamespace>SteiniHaf.AtasBridge</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <NoWarn>$(NoWarn);MSB3277;CA1416</NoWarn>
+    <AtasDir Condition=" '$(AtasDir)' == '' ">C:\Program Files (x86)\ATAS Platform</AtasDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Private=False: the platform already ships these, they must not be copied next to the indicator -->
+    <Reference Include="ATAS.Indicators">
+      <HintPath>$(AtasDir)\ATAS.Indicators.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

@@ -5,6 +5,8 @@ the bar to close and it never enters at the next bar's open.
 
 ```
 ATAS/Mt5BridgeExporter.cs               ATAS indicator: writes the chart's bars (with the forming one) to a file
+ATAS/Mt5BridgeExporter.csproj           project file that builds it
+ATAS/Mt5BridgeExporter.dll              the built indicator, ready to copy into ATAS
 MQL5/Experts/AtasPinReversalEA.mq5      MetaTrader 5 Expert Advisor: reads the file and trades
 ```
 
@@ -55,9 +57,10 @@ distance, or uses `InpFixedLots`.
 
 ### ATAS side
 
-1. Create an ATAS indicator project (a .NET class library that references
-   `ATAS.Indicators.dll` from the ATAS install folder), add `ATAS/Mt5BridgeExporter.cs`,
-   build it and copy the DLL to `Documents\ATAS\Indicators`.
+1. Copy the built `ATAS/Mt5BridgeExporter.dll` to `Documents\ATAS\Indicators` and restart
+   ATAS (or use *Add custom indicator* in the indicators window). It was built against
+   ATAS 8.0.16.387; an older ATAS must be updated first. To build it yourself, with ATAS
+   and the .NET 10 SDK installed: `dotnet build ATAS/Mt5BridgeExporter.csproj -c Release`.
 2. Open a **time-based** chart of the instrument, in the **same timeframe** as the
    MetaTrader chart, and add the indicator **MT5 Bridge Exporter**.
 3. Settings: `File name` (default `atas_bridge.csv`; use one name per instrument),
@@ -107,5 +110,6 @@ minutes) in `InpManualShiftMinutes`.
   `MQL5/Experts/AtasPinReversalEA.ex5` is in the repository (built with the MetaEditor
   from MetaQuotes' February 2025 package). It has not been run on a chart; start in
   *Signal only* mode.
-* The ATAS exporter compiles as C# against stand-in types, but has not been built against
-  the real `ATAS.Indicators.dll`, so an ATAS member name may still need correcting.
+* The ATAS exporter builds against the real `ATAS.Indicators.dll` (8.0.16.387) with 0 errors
+  and 0 warnings, and the built `ATAS/Mt5BridgeExporter.dll` is in the repository. It has
+  not been loaded in ATAS itself; the first run on a chart is the real test.
