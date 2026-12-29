@@ -65,7 +65,8 @@ distance, or uses `InpFixedLots`.
    MetaTrader chart, and add the indicator **MT5 Bridge Exporter**.
 3. Settings: `File name` (default `atas_bridge.csv`; use one name per instrument),
    `Folder` (empty = `%APPDATA%\MetaQuotes\Terminal\Common\Files`), `Bars to export` (150),
-   `Write interval (ms)` (200).
+   `Write interval (ms)` (200), `Write history file` (on) and `History file name`
+   (`atas_history.csv`) for backtests.
 
 ### MetaTrader side
 
@@ -76,6 +77,32 @@ distance, or uses `InpFixedLots`.
 3. Start with `InpTradeMode = Signal only`: the EA then draws arrows and alerts and sends
    no orders. The panel on the chart shows, for buy and sell, which of the four conditions
    are met right now, so the thresholds can be tuned to what you call a signal.
+
+## Backtesting
+
+A backtest needs ATAS data for every bar of the test period. The exporter writes it to a
+second file, `atas_history.csv`, next to the live one: every finished bar loaded on the ATAS
+chart, written once when the chart has loaded and extended as bars close.
+
+1. **ATAS**: open the chart in the timeframe you will test and set its history to reach back
+   to the first test day (for a test from 1 January, load the days since 1 January). Add
+   **MT5 Bridge Exporter** with `Write history file` on. Loading months of one-minute
+   footprint data takes ATAS a while, and the first write of the file can freeze the chart for
+   a moment. The file is in MetaTrader's *File → Open Common Data Folder → Files*.
+2. **MetaTrader**: in the Strategy Tester pick the EA, the symbol, the **same timeframe**, the
+   dates, and the modelling *Every tick based on real ticks* (or *Every tick*). *Open prices
+   only* cannot work: the EA enters late inside the bar.
+3. **Time zone**: `InpTesterZone` tells the EA the broker's server time during the test. The
+   default, UTC+2 with UTC+3 in US summer time, fits most forex brokers. Use *Fixed* with
+   `InpManualShiftMinutes` for anything else.
+4. The tester's **Journal** shows `history: N ATAS bars ... server time <from> .. <to>` at the
+   start and `test summary: N bars, N with ATAS data, N signals, N trades` at the end. If
+   "with ATAS data" is 0, the test dates lie outside the history range or the time zone is wrong.
+
+Why it is an approximation: the history file holds each bar's **final** volume and delta,
+while live the EA sees them build. To keep the test from looking far ahead, entries in the
+tester wait until `InpTesterMinElapsedPct` (default 90 %) of the bar has passed. Live results
+will differ, because live the entry can come earlier and on a bar that later changes shape.
 
 ## What the panel tells you
 
@@ -102,10 +129,7 @@ minutes) in `InpManualShiftMinutes`.
   the volume belongs to; pick *Both* if the two candles must agree.
 * Wick volume needs footprint (cluster) data in ATAS. Without it the wick columns are 0
   and the wick-volume rule never passes; set `InpWickVolMinPct = 0` in that case.
-* Strategy Tester: the EA can read a bridge file that was exported earlier (set
-  `InpManualShiftMinutes`), but that file holds each bar's **final** volume, so an
-  intrabar test would see the future. In the tester the entry is therefore held back until
-  at least 90 % of the bar has passed. Treat such a test as an approximation.
+* Strategy Tester results are an approximation; see *Backtesting* above for why.
 * The EA compiles in MetaEditor with 0 errors and 0 warnings, and a compiled
   `MQL5/Experts/AtasPinReversalEA.ex5` is in the repository (built with the MetaEditor
   from MetaQuotes' February 2025 package). It has not been run on a chart; start in

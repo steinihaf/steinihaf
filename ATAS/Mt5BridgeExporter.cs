@@ -11,6 +11,11 @@
 //   ...
 //   END,<rows>
 //
+// History file for the Strategy Tester (optional, on by default): every FINISHED bar loaded on
+// the chart, written once when the chart has loaded and extended as bars close.
+//   ATASHIST,1,<instrument>,<tick size>,<bar seconds>
+//   <same bar rows as above, oldest first, no trailer>
+//
 // "Wick" volume is the footprint volume at prices below (lower) or above (upper) the candle
 // body. It needs cluster data; on bars without it the four wick columns are 0.
 //
@@ -38,6 +43,8 @@ namespace SteiniHaf.AtasBridge
         private readonly Dictionary<int, string> _rows = new Dictionary<int, string>();
         private DateTime _lastWriteUtc = DateTime.MinValue;
         private int _lastBarWritten = -1;
+        private int _historyLastBar = -1;            // newest bar already in the history file
+        private DateTime _historyRetryUtc = DateTime.MinValue;
 
         [Display(Name = "File name", GroupName = "MT5 bridge", Order = 10,
             Description = "Must match the EA input 'Bridge file'. Use one name per instrument.")]
@@ -54,6 +61,14 @@ namespace SteiniHaf.AtasBridge
             Description = "Shortest time between two writes while a bar is forming.")]
         public int WriteIntervalMs { get; set; } = 200;
 
+        [Display(Name = "Write history file", GroupName = "Strategy Tester history", Order = 50,
+            Description = "Writes every finished bar loaded on the chart, for backtests in MetaTrader. Load as many days on the chart as the test needs.")]
+        public bool WriteHistory { get; set; } = true;
+
+        [Display(Name = "History file name", GroupName = "Strategy Tester history", Order = 60,
+            Description = "Must match the EA input 'History file'.")]
+        public string HistoryFileName { get; set; } = "atas_history.csv";
+
         public Mt5BridgeExporter()
             : base(true)
         {
@@ -68,6 +83,8 @@ namespace SteiniHaf.AtasBridge
                 // full recalculation: history may have changed
                 _rows.Clear();
                 _lastBarWritten = -1;
+                _historyLastBar = -1;
+                _historyRetryUtc = DateTime.MinValue;
             }
 
             // only the newest bar triggers a write; history is picked up from there
@@ -75,6 +92,24 @@ namespace SteiniHaf.AtasBridge
                 return;
 
             var now = DateTime.UtcNow;
+
+            // history: bars up to bar - 1 are finished; write the ones the file does not hold yet
+            if (WriteHistory && bar - 1 > _historyLastBar && now >= _historyRetryUtc)
+            {
+                try
+                {
+                    WriteHistoryRows(bar - 1);
+                }
+                catch (IOException)
+                {
+                    _historyRetryUtc = now.AddSeconds(10);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    _historyRetryUtc = now.AddSeconds(10);
+                }
+            }
+
             var newBar = bar != _lastBarWritten;
             if (!newBar && (now - _lastWriteUtc).TotalMilliseconds < Math.Max(20, WriteIntervalMs))
                 return;
@@ -139,6 +174,36 @@ namespace SteiniHaf.AtasBridge
                 foreach (var key in stale)
                     _rows.Remove(key);
             }
+        }
+
+        // Creates the history file on the first call after a (re)calculation and appends afterwards.
+        private void WriteHistoryRows(int lastClosed)
+        {
+            var create = _historyLastBar < 0;
+            var first = _historyLastBar + 1;
+            var name = string.IsNullOrWhiteSpace(HistoryFileName) ? "atas_history.csv" : HistoryFileName.Trim();
+            var path = Path.Combine(ResolveFolder(), name);
+
+            using (var fs = new FileStream(path, create ? FileMode.Create : FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+            using (var w = new StreamWriter(fs, Encoding.ASCII, 1 << 16))
+            {
+                if (create)
+                {
+                    w.Write("ATASHIST,1,");
+                    w.Write(Clean(InstrumentInfo?.Instrument));
+                    w.Write(',');
+                    w.Write(Num(InstrumentInfo?.TickSize ?? 0m));
+                    w.Write(',');
+                    w.Write(BarSeconds(0, lastClosed).ToString(Inv));
+                    w.Write("\r\n");
+                }
+                for (var bar = first; bar <= lastClosed; bar++)
+                {
+                    w.Write(BuildRow(bar));
+                    w.Write("\r\n");
+                }
+            }
+            _historyLastBar = lastClosed;
         }
 
         private string BuildRow(int bar)

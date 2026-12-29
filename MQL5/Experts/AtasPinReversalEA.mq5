@@ -19,7 +19,7 @@
 //+------------------------------------------------------------------+
 #property copyright   "steinihaf"
 #property link        "https://github.com/steinihaf/steinihaf"
-#property version     "1.00"
+#property version     "1.10"
 #property description "Trades the forming bar when ATAS reversal volume and a pin bar line up."
 #property description "Needs the Mt5BridgeExporter indicator running on an ATAS chart of the same timeframe."
 
@@ -28,6 +28,7 @@
 #define APR_NAME     "AtasPinReversalEA"
 #define APR_PREFIX   "APREA_"          // prefix of every chart object this EA creates
 #define APR_MAGIC_ID "ATASBRIDGE"      // first field of the bridge file header
+#define APR_HIST_ID  "ATASHIST"        // first field of the history file header
 #define APR_MIN_COLS 15                // columns of a bar row the EA needs
 
 //+------------------------------------------------------------------+
@@ -67,6 +68,13 @@ enum ENUM_APR_TIME_MODE
    APR_TIME_MANUAL = 1           // Manual: add the shift below to ATAS times
   };
 
+enum ENUM_APR_TESTER_ZONE
+  {
+   APR_TZ_US    = 0,             // UTC+2, UTC+3 in US summer time (most forex brokers)
+   APR_TZ_EU    = 1,             // UTC+2, UTC+3 in European summer time
+   APR_TZ_FIXED = 2              // Fixed: the manual shift from the ATAS bridge group
+  };
+
 //+------------------------------------------------------------------+
 //| Inputs                                                           |
 //+------------------------------------------------------------------+
@@ -75,7 +83,12 @@ input string InpAtasFile             = "atas_bridge.csv"; // Bridge file in Comm
 input int    InpPollMs               = 200;           // Re-read the file every N milliseconds
 input int    InpMaxDataAgeSec        = 15;            // Ignore ATAS data older than N seconds (0 = off)
 input ENUM_APR_TIME_MODE InpTimeMode = APR_TIME_AUTO; // How ATAS bar times map to server time
-input int    InpManualShiftMinutes   = 0;             // Manual: server time minus ATAS time (minutes, also used in the tester)
+input int    InpManualShiftMinutes   = 0;             // Manual: server time minus ATAS time (minutes)
+
+input group "=== Strategy Tester ==="
+input string InpHistoryFile          = "atas_history.csv"; // History file in Common\Files (written by the ATAS exporter)
+input ENUM_APR_TESTER_ZONE InpTesterZone = APR_TZ_US; // Broker server time zone during the test
+input int    InpTesterMinElapsedPct  = 90;            // Tester: earliest entry, N% of the bar (the file holds finished bars)
 
 input group "=== Same-bar entry ==="
 input int    InpMinBarElapsedPct     = 50;            // Earliest entry: N% of the bar's time has passed (0 = immediately)
@@ -158,6 +171,7 @@ int       g_barSeconds   = 0;    // bar duration of the ATAS chart
 string    g_instrument   = "";
 bool      g_loaded       = false;
 string    g_fileStatus   = "waiting for the bridge file";
+bool      g_histTried    = false; // tester: the history file was already looked for
 string    g_status       = "";
 string    g_lastSkip     = "";
 ulong     g_lastLoadMs   = 0;
@@ -168,6 +182,11 @@ datetime  g_signalBar[2];        // bar that already produced a signal marker, p
 datetime  g_attemptBar   = 0;
 int       g_attempts     = 0;
 ulong     g_retryAfterMs = 0;
+datetime  g_statBar      = 0;    // tester statistics: last bar counted
+int       g_statBars     = 0;    // bars seen
+int       g_statMatched  = 0;    // bars that had an ATAS row
+int       g_statSignals  = 0;    // bars with a complete signal
+int       g_statTrades   = 0;    // positions opened
 
 //+------------------------------------------------------------------+
 //| Helpers                                                          |
@@ -214,10 +233,53 @@ double RoundToTick(const double price)
    return NormalizeDouble(MathRound(price / tick) * tick, _Digits);
   }
 
-//--- seconds to add to an ATAS bar time to get the server bar time
-long ShiftSeconds()
+//--- n-th Sunday of a month at 00:00 (n = 0: the last one)
+datetime NthSunday(const int year, const int month, const int n)
   {
-   if(InpTimeMode == APR_TIME_MANUAL || g_tester)
+   MqlDateTime d;
+   ZeroMemory(d);
+   d.year = year;
+   d.mon  = month;
+   d.day  = 1;
+   datetime first = StructToTime(d);
+   MqlDateTime f;
+   TimeToStruct(first, f);
+   datetime sunday = first + ((7 - f.day_of_week) % 7) * 86400;
+   if(n > 0)
+      return sunday + (n - 1) * 7 * 86400;
+   for(int i = 0; i < 5; i++)
+     {
+      MqlDateTime x;
+      TimeToStruct(sunday + 7 * 86400, x);
+      if(x.mon != month)
+         break;
+      sunday += 7 * 86400;
+     }
+   return sunday;
+  }
+
+//--- is the broker's server on summer time at this UTC moment (tester only)
+bool TesterSummerTime(const datetime utc)
+  {
+   MqlDateTime d;
+   TimeToStruct(utc, d);
+   if(InpTesterZone == APR_TZ_US)     // second Sunday of March 02:00 EST .. first Sunday of November 02:00 EDT
+      return utc >= NthSunday(d.year, 3, 2) + 7 * 3600 && utc < NthSunday(d.year, 11, 1) + 6 * 3600;
+   // Europe: last Sunday of March 01:00 UTC .. last Sunday of October 01:00 UTC
+   return utc >= NthSunday(d.year, 3, 0) + 3600 && utc < NthSunday(d.year, 10, 0) + 3600;
+  }
+
+//--- seconds to add to an ATAS bar time (UTC) to get the server time of that bar
+long ShiftSeconds(const datetime serverTime)
+  {
+   if(g_tester)
+     {
+      // TimeGMT() is simulated in the tester, so the offset comes from the chosen zone rule
+      if(InpTesterZone == APR_TZ_FIXED)
+         return (long)InpManualShiftMinutes * 60;
+      return TesterSummerTime(serverTime - 2 * 3600) ? 3 * 3600 : 2 * 3600;
+     }
+   if(InpTimeMode == APR_TIME_MANUAL)
       return (long)InpManualShiftMinutes * 60;
    double diff = (double)(TimeTradeServer() - TimeGMT());
    return (long)MathRound(diff / 900.0) * 900;
@@ -226,11 +288,94 @@ long ShiftSeconds()
 //+------------------------------------------------------------------+
 //| Bridge file                                                      |
 //+------------------------------------------------------------------+
+//--- one CSV row -> one bar; false when the row is incomplete
+bool ParseRow(const string line, SAtasBar &b)
+  {
+   string f[];
+   if(StringSplit(line, ',', f) < APR_MIN_COLS)
+      return false;
+   b.t            = StringToInteger(f[0]);
+   b.open         = StringToDouble(f[1]);
+   b.high         = StringToDouble(f[2]);
+   b.low          = StringToDouble(f[3]);
+   b.close        = StringToDouble(f[4]);
+   b.volume       = StringToDouble(f[5]);
+   b.bid          = StringToDouble(f[6]);
+   b.ask          = StringToDouble(f[7]);
+   b.delta        = StringToDouble(f[8]);
+   b.minDelta     = StringToDouble(f[9]);
+   b.maxDelta     = StringToDouble(f[10]);
+   b.lowWickVol   = StringToDouble(f[11]);
+   b.lowWickDelta = StringToDouble(f[12]);
+   b.upWickVol    = StringToDouble(f[13]);
+   b.upWickDelta  = StringToDouble(f[14]);
+   return b.t > 0;
+  }
+
+//--- Strategy Tester: the whole history the ATAS exporter wrote (finished bars only), read once
+bool LoadHistoryFile()
+  {
+   ResetLastError();
+   int h = FileOpen(InpHistoryFile, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ | FILE_SHARE_WRITE);
+   if(h == INVALID_HANDLE)
+     {
+      g_fileStatus = "cannot open Common\\Files\\" + InpHistoryFile + " (error " + IntegerToString(GetLastError()) + ")";
+      return false;
+     }
+   string head[];
+   string first = FileIsEnding(h) ? "" : FileReadString(h);
+   if(StringSplit(first, ',', head) < 5 || head[0] != APR_HIST_ID)
+     {
+      FileClose(h);
+      g_fileStatus = InpHistoryFile + " is not a history file";
+      return false;
+     }
+   int n = 0;
+   SAtasBar b;
+   while(!FileIsEnding(h))
+     {
+      string s = FileReadString(h);
+      if(StringLen(s) == 0 || !ParseRow(s, b))
+         continue;                                   // a cut-off last line
+      if(n > 0 && b.t <= g_bars[n - 1].t)
+         continue;                                   // rows must move forward in time
+      if(n >= ArraySize(g_bars))
+         ArrayResize(g_bars, n + 1, 100000);
+      g_bars[n++] = b;
+     }
+   FileClose(h);
+   if(n == 0)
+     {
+      g_fileStatus = InpHistoryFile + " holds no bars";
+      return false;
+     }
+   ArrayResize(g_bars, n);
+   g_count      = n;
+   g_instrument = head[2];
+   g_barSeconds = (int)StringToInteger(head[4]);
+   g_writeUtc   = 0;
+   g_loaded     = true;
+   g_fileStatus = "ok (history)";
+   datetime from = (datetime)(g_bars[0].t + ShiftSeconds((datetime)(g_bars[0].t + 2 * 3600)));
+   datetime to   = (datetime)(g_bars[n - 1].t + ShiftSeconds((datetime)(g_bars[n - 1].t + 2 * 3600)));
+   Log("history: " + IntegerToString(n) + " ATAS bars of " + IntegerToString(g_barSeconds) + " s for " + g_instrument +
+       ", server time " + TimeToString(from, TIME_DATE | TIME_MINUTES) + " .. " + TimeToString(to, TIME_DATE | TIME_MINUTES));
+   return true;
+  }
+
 bool LoadAtasFile()
   {
    g_lastLoadMs = GetTickCount64();
-   if(g_tester && g_loaded)
-      return true;                                   // a history file does not change during a test
+   if(g_tester)
+     {
+      if(!g_loaded && !g_histTried)
+        {
+         g_histTried = true;                         // one attempt per test, not one per tick
+         if(!LoadHistoryFile())
+            Log("no usable history file - " + g_fileStatus + ". Add the MT5 Bridge Exporter to an ATAS chart that has the whole test period loaded.");
+        }
+      return g_loaded;
+     }
 
    ResetLastError();
    int h = FileOpen(InpAtasFile, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON | FILE_SHARE_READ | FILE_SHARE_WRITE);
@@ -271,26 +416,8 @@ bool LoadAtasFile()
    ArrayResize(tmp, n - 2);
    for(int i = 1; i < n - 1; i++)
      {
-      string f[];
-      if(StringSplit(lines[i], ',', f) < APR_MIN_COLS)
-         return false;
       int k = i - 1;
-      tmp[k].t            = StringToInteger(f[0]);
-      tmp[k].open         = StringToDouble(f[1]);
-      tmp[k].high         = StringToDouble(f[2]);
-      tmp[k].low          = StringToDouble(f[3]);
-      tmp[k].close        = StringToDouble(f[4]);
-      tmp[k].volume       = StringToDouble(f[5]);
-      tmp[k].bid          = StringToDouble(f[6]);
-      tmp[k].ask          = StringToDouble(f[7]);
-      tmp[k].delta        = StringToDouble(f[8]);
-      tmp[k].minDelta     = StringToDouble(f[9]);
-      tmp[k].maxDelta     = StringToDouble(f[10]);
-      tmp[k].lowWickVol   = StringToDouble(f[11]);
-      tmp[k].lowWickDelta = StringToDouble(f[12]);
-      tmp[k].upWickVol    = StringToDouble(f[13]);
-      tmp[k].upWickDelta  = StringToDouble(f[14]);
-      if(tmp[k].t <= 0 || (k > 0 && tmp[k].t <= tmp[k - 1].t))
+      if(!ParseRow(lines[i], tmp[k]) || (k > 0 && tmp[k].t <= tmp[k - 1].t))
          return false;
      }
 
@@ -309,13 +436,18 @@ bool LoadAtasFile()
 //--- index of the ATAS row whose bar opens at the given server time, -1 when missing
 int FindRow(const datetime serverBarTime)
   {
-   long want = (long)serverBarTime - ShiftSeconds();
-   for(int i = g_count - 1; i >= 0; i--)
+   long want = (long)serverBarTime - ShiftSeconds(serverBarTime);
+   int lo = 0;
+   int hi = g_count - 1;
+   while(lo <= hi)
      {
-      if(g_bars[i].t == want)
-         return i;
-      if(g_bars[i].t < want)
-         break;
+      int mid = (lo + hi) / 2;
+      if(g_bars[mid].t == want)
+         return mid;
+      if(g_bars[mid].t < want)
+         lo = mid + 1;
+      else
+         hi = mid - 1;
      }
    return -1;
   }
@@ -644,7 +776,8 @@ void Process()
       LoadAtasFile();
    if(!g_loaded)
      {
-      Dashboard("No data yet. Start the Mt5BridgeExporter indicator on the ATAS chart.");
+      Dashboard(g_tester ? "No history file. Add the MT5 Bridge Exporter to an ATAS chart that has the test period loaded."
+                         : "No data yet. Start the Mt5BridgeExporter indicator on the ATAS chart.");
       return;
      }
 
@@ -654,11 +787,20 @@ void Process()
    MqlRates cur = r[0];
    datetime barTime = cur.time;
    int periodSec = PeriodSeconds(_Period);
+   bool firstLook = (barTime != g_statBar);          // first tick of this bar
+   if(firstLook)
+     {
+      g_statBar = barTime;
+      g_statBars++;
+     }
 
    if(g_barSeconds > 0 && g_barSeconds != periodSec)
      {
-      Dashboard("TIMEFRAME MISMATCH: the ATAS chart has " + IntegerToString(g_barSeconds) + " s bars, this chart " +
-                IntegerToString(periodSec) + " s. Use the same timeframe on both.");
+      string mismatch = "TIMEFRAME MISMATCH: the ATAS chart has " + IntegerToString(g_barSeconds) + " s bars, this chart " +
+                        IntegerToString(periodSec) + " s. Use the same timeframe on both.";
+      if(g_tester && g_statBars == 1 && firstLook)
+         Log(mismatch);
+      Dashboard(mismatch);
       return;
      }
    if(!g_tester && InpMaxDataAgeSec > 0)
@@ -673,13 +815,15 @@ void Process()
    int idx = FindRow(barTime);
    if(idx < 0)
      {
-      long lastSrv = g_bars[g_count - 1].t + ShiftSeconds();
+      long lastSrv = g_bars[g_count - 1].t + ShiftSeconds(barTime);
       Dashboard("No ATAS row for the bar that opened " + TimeToString(barTime, TIME_DATE | TIME_MINUTES) +
                 ".\nNewest ATAS bar maps to " + TimeToString((datetime)lastSrv, TIME_DATE | TIME_MINUTES) +
-                " server time (shift " + IntegerToString(ShiftSeconds() / 60) + " min)." +
+                " server time (shift " + IntegerToString(ShiftSeconds(barTime) / 60) + " min)." +
                 "\nIf this never matches, set the time mode to Manual and enter the difference.");
       return;
      }
+   if(firstLook)
+      g_statMatched++;
    if(idx < InpVolAvgBars)
      {
       Dashboard("Only " + IntegerToString(idx) + " ATAS bars before the current one; " + IntegerToString(InpVolAvgBars) + " needed.");
@@ -705,7 +849,7 @@ void Process()
    double elapsedPct = periodSec > 0 ? (double)(TimeCurrent() - barTime) / periodSec * 100.0 : 100.0;
    // In the tester the file already holds the finished bar, so the volume side would look ahead.
    // Holding the entry to the last part of the bar keeps that small; see the documentation.
-   double minElapsed = g_tester ? MathMax((double)InpMinBarElapsedPct, 90.0) : (double)InpMinBarElapsedPct;
+   double minElapsed = g_tester ? MathMax((double)InpMinBarElapsedPct, (double)InpTesterMinElapsedPct) : (double)InpMinBarElapsedPct;
    bool   timeOK     = elapsedPct >= minElapsed;
 
    string body = StringFormat("Bar %s  elapsed %.0f%% (entry from %.0f%%)  vol %.0f = %.2f x avg %.0f  delta %.0f [%.0f .. %.0f]",
@@ -734,6 +878,7 @@ void Process()
       if(g_signalBar[k] != barTime)
         {
          g_signalBar[k] = barTime;
+         g_statSignals++;
          DrawMarker(dir, barTime, dir > 0 ? cur.low : cur.high, reason);
          if(InpTradeMode == APR_MODE_SIGNAL)
             Notify(DirName(dir) + " signal inside the " + TimeToString(barTime, TIME_MINUTES) + " bar (" + reason + ")");
@@ -757,6 +902,7 @@ void Process()
       int res = TryOpen(dir, barTime, cur, reason);
       if(res > 0)
         {
+         g_statTrades++;
          g_tradedBar = barTime;
          g_lastSkip = "";
          break;
@@ -808,6 +954,10 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(g_tester)
+      Log("test summary: " + IntegerToString(g_statBars) + " bars, " + IntegerToString(g_statMatched) + " with ATAS data, " +
+          IntegerToString(g_statSignals) + " signals, " + IntegerToString(g_statTrades) + " trades" +
+          (g_statBars > 0 && g_statMatched == 0 && g_loaded ? ". No bar matched: check the test dates against the history range above and the tester time zone." : ""));
    if(g_atr != INVALID_HANDLE)
       IndicatorRelease(g_atr);
    if(InpDashboard)
