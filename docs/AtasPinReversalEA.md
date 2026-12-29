@@ -66,8 +66,9 @@ distance, or uses `InpFixedLots`.
 
 ### MetaTrader side
 
-1. Copy `MQL5/Experts/AtasPinReversalEA.mq5` to `<data folder>\MQL5\Experts\`, compile it
-   in MetaEditor (F7) and drag it onto the chart. Allow algo trading.
+1. Copy the compiled `MQL5/Experts/AtasPinReversalEA.ex5` to `<data folder>\MQL5\Experts\`
+   (or copy the `.mq5` and compile it in MetaEditor with F7), restart MetaTrader or
+   refresh the Navigator, and drag the EA onto the chart. Allow algo trading.
 2. `InpAtasFile` must be the exporter's file name.
 3. Start with `InpTradeMode = Signal only`: the EA then draws arrows and alerts and sends
    no orders. The panel on the chart shows, for buy and sell, which of the four conditions
@@ -102,6 +103,9 @@ minutes) in `InpManualShiftMinutes`.
   `InpManualShiftMinutes`), but that file holds each bar's **final** volume, so an
   intrabar test would see the future. In the tester the entry is therefore held back until
   at least 90 % of the bar has passed. Treat such a test as an approximation.
-* The exporter was written against the documented ATAS API but has not been compiled
-  here (no ATAS on Linux). The EA passed the repository's `tools/mqlcheck` syntax check;
-  compile it in MetaEditor before use and run it in *Signal only* mode first.
+* The EA compiles in MetaEditor with 0 errors and 0 warnings, and a compiled
+  `MQL5/Experts/AtasPinReversalEA.ex5` is in the repository (built with the MetaEditor
+  from MetaQuotes' February 2025 package). It has not been run on a chart; start in
+  *Signal only* mode.
+* The ATAS exporter compiles as C# against stand-in types, but has not been built against
+  the real `ATAS.Indicators.dll`, so an ATAS member name may still need correcting.
