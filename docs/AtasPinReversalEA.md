@@ -1,0 +1,107 @@
+# AtasPinReversalEA — ATAS reversal volume + pin bar, traded inside the same bar
+
+The EA sends a market order **while the signal bar is still open**. It does not wait for
+the bar to close and it never enters at the next bar's open.
+
+```
+ATAS/Mt5BridgeExporter.cs               ATAS indicator: writes the chart's bars (with the forming one) to a file
+MQL5/Experts/AtasPinReversalEA.mq5      MetaTrader 5 Expert Advisor: reads the file and trades
+```
+
+```
+ATAS chart ──► Mt5BridgeExporter ──► Common\Files\atas_bridge.csv ──► AtasPinReversalEA ──► order
+              (every ~200 ms)                                       (polled every 200 ms + every tick)
+```
+
+ATAS and MetaTrader 5 must run on the same Windows PC.
+
+## The signal
+
+Both parts are checked on the bar that is still forming, for a buy and for a sell:
+
+**1. Reversal volume** (ATAS data; every rule can be switched off)
+
+| Rule | Buy | Input |
+|------|-----|-------|
+| Volume spike | bar volume ≥ 1.5 × the average of the 20 ATAS bars before it | `InpVolSpikeMult`, `InpVolAvgBars` |
+| Wick volume | ≥ 30 % of the bar's volume traded below the body, in the rejection wick | `InpWickVolMinPct` |
+| Delta rule (default *Turn*) | delta has come back from its lowest point inside the bar by ≥ 10 % of the volume (sellers pushed, buyers took it back) | `InpDeltaMode`, `InpDeltaMinPct` |
+
+A sell is the mirror image (upper wick, delta falling back from its high). Other delta
+rules: *Confirm* (bar delta points in the trade direction), *Absorption* (the aggressive
+flow inside the wick was against the trade and price still left the wick), *Off*.
+
+**2. Pin bar** — rejection wick ≥ 60 % of the range, body ≤ 35 %, opposite wick ≤ 25 %,
+range ≥ 0.5 × ATR(14). `InpPinSource` picks the candle: the ATAS candle (default), the
+MetaTrader candle, or both. `InpPinSweepBars` can also require the wick to exceed the
+previous N bars.
+
+**Entry** — as soon as both line up in the same direction and at least
+`InpMinBarElapsedPct` (default 50 %) of the bar's time has passed, the EA buys at the Ask
+or sells at the Bid. Set it to 0 to enter at the first moment, or to 90 to enter just
+before the close. One trade per bar; a restart inside a bar that already traded does not
+trade it again.
+
+A forming bar can still change after the entry: a bar that looks like a pin bar at 60 % of
+its time can close as something else. That is the price of entering on the same bar; a
+higher `InpMinBarElapsedPct` reduces it.
+
+**Exits** — stop-loss beyond the pin bar's wick (`InpSLBufferPoints`, plus the spread for
+sells), take-profit at `InpTPRiskReward` × the risk (default 2), optional break-even after
+`InpBreakEvenR` × the risk. Lot size risks `InpRiskPercent` of the balance over the stop
+distance, or uses `InpFixedLots`.
+
+## Install
+
+### ATAS side
+
+1. Create an ATAS indicator project (a .NET class library that references
+   `ATAS.Indicators.dll` from the ATAS install folder), add `ATAS/Mt5BridgeExporter.cs`,
+   build it and copy the DLL to `Documents\ATAS\Indicators`.
+2. Open a **time-based** chart of the instrument, in the **same timeframe** as the
+   MetaTrader chart, and add the indicator **MT5 Bridge Exporter**.
+3. Settings: `File name` (default `atas_bridge.csv`; use one name per instrument),
+   `Folder` (empty = `%APPDATA%\MetaQuotes\Terminal\Common\Files`), `Bars to export` (150),
+   `Write interval (ms)` (200).
+
+### MetaTrader side
+
+1. Copy `MQL5/Experts/AtasPinReversalEA.mq5` to `<data folder>\MQL5\Experts\`, compile it
+   in MetaEditor (F7) and drag it onto the chart. Allow algo trading.
+2. `InpAtasFile` must be the exporter's file name.
+3. Start with `InpTradeMode = Signal only`: the EA then draws arrows and alerts and sends
+   no orders. The panel on the chart shows, for buy and sell, which of the four conditions
+   are met right now, so the thresholds can be tuned to what you call a signal.
+
+## What the panel tells you
+
+| Message | Meaning |
+|---------|---------|
+| `cannot open Common\Files\...` | The exporter is not running or writes somewhere else. |
+| `TIMEFRAME MISMATCH` | The ATAS chart and the MetaTrader chart use different bar lengths (or the ATAS chart is not time-based). |
+| `ATAS data is N s old` | No write for longer than `InpMaxDataAgeSec`. The exporter writes when a trade prints, so this also shows in a dead market. |
+| `No ATAS row for the bar that opened ...` | Bar times do not line up; see below. |
+
+### Bar times
+
+The EA matches the ATAS bar and the MetaTrader bar by open time. In *Auto* mode it takes
+ATAS bar times as UTC and adds the broker server's UTC offset, which it measures from the
+terminal. If the panel keeps reporting that no row matches, compare the two times it
+prints, set `InpTimeMode = Manual` and put the difference (server time minus ATAS time, in
+minutes) in `InpManualShiftMinutes`.
+
+## Limits
+
+* The two platforms usually show different feeds (for example a futures contract in ATAS
+  and a CFD in MetaTrader). Volume and delta come from ATAS, the order and the stop use
+  MetaTrader prices. With `InpPinSource = ATAS candle` the shape is judged on the candle
+  the volume belongs to; pick *Both* if the two candles must agree.
+* Wick volume needs footprint (cluster) data in ATAS. Without it the wick columns are 0
+  and the wick-volume rule never passes; set `InpWickVolMinPct = 0` in that case.
+* Strategy Tester: the EA can read a bridge file that was exported earlier (set
+  `InpManualShiftMinutes`), but that file holds each bar's **final** volume, so an
+  intrabar test would see the future. In the tester the entry is therefore held back until
+  at least 90 % of the bar has passed. Treat such a test as an approximation.
+* The exporter was written against the documented ATAS API but has not been compiled
+  here (no ATAS on Linux). The EA passed the repository's `tools/mqlcheck` syntax check;
+  compile it in MetaEditor before use and run it in *Signal only* mode first.

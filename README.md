@@ -14,6 +14,10 @@ tools/gen_presets.py                                 regenerates the presets fro
 tools/mqlcheck/                                      g++-based syntax check used while developing
 ```
 
+> **Second EA in this repository:** `AtasPinReversalEA` trades inside the forming bar when
+> ATAS reversal volume and a pin bar line up. It has its own guide:
+> [docs/AtasPinReversalEA.md](docs/AtasPinReversalEA.md).
+
 ## Install
 
 1. Copy `MQL5/Experts/LineTouchEA.mq5` into `<terminal data folder>\MQL5\Experts\`.
