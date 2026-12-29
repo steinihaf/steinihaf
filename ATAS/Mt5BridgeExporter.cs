@@ -14,8 +14,8 @@
 // "Wick" volume is the footprint volume at prices below (lower) or above (upper) the candle
 // body. It needs cluster data; on bars without it the four wick columns are 0.
 //
-// Build: add this file to an ATAS indicator project (class library that references
-// ATAS.Indicators.dll), build, and copy the DLL to Documents\ATAS\Indicators.
+// Build: dotnet build Mt5BridgeExporter.csproj -c Release (needs ATAS and the .NET 10 SDK),
+// then copy Mt5BridgeExporter.dll to Documents\ATAS\Indicators.
 
 using System;
 using System.Collections.Generic;
